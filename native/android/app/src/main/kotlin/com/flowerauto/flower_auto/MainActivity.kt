@@ -20,7 +20,8 @@ class MainActivity:FlutterActivity() {
         MethodChannel(engine.dartExecutor.binaryMessenger,"flowerauto/native").setMethodCallHandler { call,result ->
             if(call.method=="openOrderSite") {
                 try {
-                    startActivity(Intent(Intent.ACTION_VIEW,android.net.Uri.parse("https://xn--js0b539d.net/index.php?mid=order1")))
+                    val args=JSONObject(call.arguments as? String ?: "{}")
+                    startActivity(Intent(this,FlowerSiteActivity::class.java).putExtra("orderId",args.optString("id")))
                     result.success(null)
                 } catch(_:Exception) { result.error("FLOWER","꽃팡 사이트를 열 수 없습니다.",null) }
                 return@setMethodCallHandler

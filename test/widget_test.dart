@@ -30,7 +30,11 @@ void main() {
   test('상태 및 발신 채널 표시', () {
     expect(status('WAITING'),'주문대기');
     expect(status('PAID'),'매출확정');
-    expect(fields['orderer'],'보내는 사람');
+    expect(fields['orderer'],'보내는 사람(통계)');
+    expect(flowerProducts.length,41);
+    expect(flowerProducts.toSet().length,41);
+    expect(flowerProducts,contains('근조3단'));
+    expect(fields.keys,containsAll(['recipient','mobile','settlementTotal','ribbonSender5']));
     expect(status('CHANGE_REVIEW'),'변경·취소 확인');
     expect(source('KAKAO'),'카카오톡');
   });

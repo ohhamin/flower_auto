@@ -201,10 +201,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Future<void> openFlowerOrder(Json o) async {
     final yes=await inputDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
       title:const Text('꽃팡 발주 준비'),
-      content:const Text('꽃팡 사이트를 브라우저에서 엽니다. 로그인 및 2차 인증은 직접 진행해주세요. 현재 자동 입력·발주 기능은 연결되지 않았습니다. 배송지 검색 후 상품 및 최종 결제액을 확인하고 직접 발주해주세요.'),
+      content:const Text('앱 안에서 꽃팡을 엽니다. 처음에는 직접 로그인 및 카카오톡 인증을 완료해주세요. 배송지 검색 팝업과 주문정보 복사를 지원합니다. 자동 입력·발주는 아직 미연동이며 최종 결제액과 주문 내용을 직접 확인해주세요.'),
       actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('닫기')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('꽃팡 열기'))],
     ));
-    if(yes==true&&mounted)await act('openOrderSite');
+    if(yes==true&&mounted)await act('openOrderSite',{'id':o['id']});
   }
   Future<void> copyOrderField(Json o,String k) async {
     final v=value(o,k);if(v.isEmpty)return;
@@ -516,7 +516,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     Card(child:Column(children:[
       ListTile(leading:const Icon(Icons.lock_outline),title:const Text('사이트 아이디 / 비밀번호'),subtitle:Text(settings['hasSiteId']==true&&settings['hasSitePassword']==true?'계정 등록됨 · 암호화 저장':'계정 미등록'),trailing:const Icon(Icons.chevron_right),onTap:configureSite),
       if(settings['hasSiteId']==true||settings['hasSitePassword']==true)ListTile(title:const Text('사이트 계정 삭제'),onTap:()=>confirmDelete('사이트 계정 삭제','휴대폰에 저장된 아이디와 비밀번호를 삭제합니다.','clearSite')),
-      const ListTile(leading:Icon(Icons.info_outline),title:Text('로그인 연동 준비'),subtitle:Text('꽃팡 발주 양식 및 사이트 열기 지원. 로그인·2차 인증·배송지 검색·발주는 직접 진행합니다.')),
+      const ListTile(leading:Icon(Icons.info_outline),title:Text('로그인 연동 준비'),subtitle:Text('앱 내부 꽃팡 화면 및 로그인 세션 유지 지원. 로그인·2차 인증·배송지 선택·발주는 직접 진행합니다.')),
     ])),
     const SizedBox(height:12),Text('저장소',style:Theme.of(context).textTheme.titleLarge),
     Card(child:Column(children:[
@@ -528,7 +528,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       if(usage.isEmpty)const ListTile(title:Text('기록된 사용량 없음')),
       for(final u in usage)ListTile(title:Text(value(u,'day')),subtitle:Text('입력 ${u['input']} · 출력 ${u['output']} 토큰'),trailing:Text('${u['calls']}회')),
     ])),
-    const SizedBox(height:16),const Text('FlowerAuto v0.4.4 · 로컬 저장 / 꽃팡 발주 준비',textAlign:TextAlign.center,style:TextStyle(fontSize:14)),
+    const SizedBox(height:16),const Text('FlowerAuto v0.4.5 · 로컬 저장 / 꽃팡 발주 준비',textAlign:TextAlign.center,style:TextStyle(fontSize:14)),
   ]);
   @override Widget build(BuildContext context)=>Scaffold(
     appBar:AppBar(title:Text(['대시보드','주문현황','설정'][tab]),actions:[IconButton(tooltip:'새로고침',onPressed:refresh,icon:const Icon(Icons.refresh))]),
