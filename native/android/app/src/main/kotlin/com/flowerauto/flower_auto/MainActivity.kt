@@ -18,6 +18,13 @@ class MainActivity:FlutterActivity() {
         super.configureFlutterEngine(engine)
         Schedule.recovery(this)
         MethodChannel(engine.dartExecutor.binaryMessenger,"flowerauto/native").setMethodCallHandler { call,result ->
+            if(call.method=="openOrderSite") {
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW,android.net.Uri.parse("https://xn--js0b539d.net/index.php?mid=order1")))
+                    result.success(null)
+                } catch(_:Exception) { result.error("FLOWER","꽃팡 사이트를 열 수 없습니다.",null) }
+                return@setMethodCallHandler
+            }
             if(call.method=="notificationPermission") {
                 OrderAlerts.channel(this)
                 if(android.os.Build.VERSION.SDK_INT>=33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED) {

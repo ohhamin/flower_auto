@@ -51,7 +51,20 @@ Future<T?> inputDialog<T>({required BuildContext context,required WidgetBuilder 
   await route.completed;
   return result;
 }
-const fields={'orderer':'보내는 사람','product':'제품','price':'가격(원)','date':'주문요청일','time':'주문요청시간','place':'장소','ribbon':'리본메시지','notes':'비고'};
+const fields={'product':'상품명','productDetail':'상세 상품명','quantity':'수량','price':'고객 주문금액(원)','originalAmount':'원청액(원)','settlementBase':'결제액 옵션 제외(원)','settlementTotal':'결제액 옵션 포함(원)','photoRequest':'현장사진 요청','recipient':'받는 분 성함','mobile':'받는 분 휴대폰','telephone':'받는 분 전화번호','date':'배달일자','deliveryMode':'배달 방식','time':'배달 요청시간','place':'배달장소','addressDetail':'상세 장소','messageType':'메시지 종류','ribbon':'경조사어','orderer':'보내는 사람(통계)','ribbonSender1':'보내는 분 리본글 1','ribbonSender2':'보내는 분 리본글 2','ribbonSender3':'보내는 분 리본글 3','ribbonSender4':'보내는 분 리본글 4','ribbonSender5':'보내는 분 리본글 5','notes':'요청사항'};
+const flowerProducts=<String>['근조(특특대)','근조바구니(대)','용수바구니','축하3단','축하3단(특)','축하3단(특대)','축하(4단)','축하(5단)','축하오브제(기본)','축하오브제(생화)','축하(쌀화환10kg)','축하(쌀화환20kg)','축하3단(광역시)','축하오브제2단','축하오브제2단(생화)','축하3단(특특대)','근조3단','근조3단(특)','근조3단(특대)','근조(4단)','근조(5단)','근조바구니','근조(짱구2단)','근조오브제(기본)','근조(쌀화환10kg)','근조(쌀화환20kg)','근조3단(광역시)','근조오브제2단','스탠드1단(짱구1단)','근조3단(대)','스탠드2단(짱구2단)','근조(짱구1단)','용수바구니(특)','근조3단(특특대)','동양란','서양란','꽃바구니','꽃다발','과일바구니','관엽','분재'];
+const selectFields=<String,List<String>>{
+  'product':flowerProducts,
+  'deliveryMode':['즉시발송','시간 지정'],
+  'messageType':['카드만','리본만','카드+리본 모두'],
+  'photoRequest':['요청','미요청'],
+};
+const amountFields={'price','originalAmount','settlementBase','settlementTotal'};
+const orderSections=<String,List<String>>{
+  '상품 및 금액':['product','productDetail','quantity','price','originalAmount','settlementBase','settlementTotal','photoRequest'],
+  '받는 분 및 배송':['recipient','mobile','telephone','date','deliveryMode','time','place','addressDetail'],
+  '리본 및 요청사항':['messageType','ribbon','orderer','ribbonSender1','ribbonSender2','ribbonSender3','ribbonSender4','ribbonSender5','notes'],
+};
 
 class FlowerAuto extends StatelessWidget {
   const FlowerAuto({super.key});
@@ -149,22 +162,53 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     }
   }
   Future<void> edit(Json o) async {
+    final oldProduct=value(o,'product');
     final cs={for(final k in fields.keys) k:TextEditingController(text:value(o,k))};
-    final accepted=await inputDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
-      title:const Text('주문 정보 수정'),
-      content:SizedBox(width:500,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
-        for(final e in fields.entries) Padding(padding:const EdgeInsets.only(bottom:12),child:TextField(controller:cs[e.key],keyboardType:e.key=='price'?TextInputType.number:TextInputType.text,maxLines:e.key=='notes'?3:1,decoration:InputDecoration(labelText:e.value,hintText:e.key=='date'?'YYYY-MM-DD':e.key=='time'?'HH:mm':null))),
-      ]))),
-      actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('취소')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('저장'))],
-    ));
-    final data=<String,dynamic>{for(final e in cs.entries)e.key:e.value.text.trim().isEmpty?null:e.value.text.trim()};
-    for(final c in cs.values){c.dispose();}
-    if(accepted==true){
-      if(data['price']!=null){final p=int.tryParse(data['price'].toString().replaceAll(',',''));if(p==null||p<0){toast('가격은 0 이상의 숫자로 입력해주세요.');return;}data['price']=p;}
-      if(data['date']!=null && !RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(data['date'].toString())){toast('날짜는 YYYY-MM-DD 형식으로 입력해주세요.');return;}
-      if(data['time']!=null && !RegExp(r'^([01]\d|2[0-3]):[0-5]\d$').hasMatch(data['time'].toString())){toast('시간은 HH:mm 형식으로 입력해주세요.');return;}
+    if(!flowerProducts.contains(oldProduct)&&oldProduct.isNotEmpty&&cs['productDetail']!.text.isEmpty)cs['productDetail']!.text=oldProduct;
+    final choices=<String,String?>{
+      for(final k in selectFields.keys)k:selectFields[k]!.contains(value(o,k))?value(o,k):null
+    };
+    choices['messageType']??='리본만';choices['photoRequest']??='미요청';
+    if(cs['quantity']!.text.isEmpty)cs['quantity']!.text='1';
+    if(choices['deliveryMode']==null&&cs['time']!.text.isNotEmpty)choices['deliveryMode']='시간 지정';
+    final form=GlobalKey<FormState>();
+    final accepted=await inputDialog<bool>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,setLocal)=>AlertDialog(
+      title:const Text('꽃팡 발주 정보'),
+      content:SizedBox(width:500,child:SingleChildScrollView(child:Form(key:form,child:Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisSize:MainAxisSize.min,children:[
+        const Text('고객 주문금액과 꽃팡 결제액은 별도입니다. 배송지 검색 후 실제 결제액을 확인하세요.',style:TextStyle(fontSize:13)),
+        for(final section in orderSections.entries)...[
+          const SizedBox(height:20),Text(section.key,style:Theme.of(ctx).textTheme.titleMedium),const SizedBox(height:12),
+          for(final k in section.value)Padding(padding:const EdgeInsets.only(bottom:12),child:selectFields.containsKey(k)?
+            DropdownButtonFormField<String>(initialValue:choices[k],isExpanded:true,decoration:InputDecoration(labelText:fields[k]),items:selectFields[k]!.map((v)=>DropdownMenuItem(value:v,child:Text(v,overflow:TextOverflow.ellipsis))).toList(),onChanged:(v)=>setLocal(()=>choices[k]=v)):
+            TextFormField(controller:cs[k],keyboardType:amountFields.contains(k)||k=='quantity'?TextInputType.number:k=='mobile'||k=='telephone'?TextInputType.phone:TextInputType.text,maxLines:k=='notes'?3:1,decoration:InputDecoration(labelText:fields[k],hintText:k=='date'?'YYYY-MM-DD':k=='time'?'HH:mm':null),validator:(v){
+              final t=(v??'').trim();if(t.isEmpty)return null;
+              if(amountFields.contains(k)||k=='quantity'){final n=int.tryParse(t.replaceAll(',',''));if(n==null||n<0||(k=='quantity'&&(n<1||n>10000)))return '숫자를 확인해주세요.';}
+              if(k=='date'&&(!RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(t)||DateTime.tryParse(t)==null))return 'YYYY-MM-DD 형식';
+              if(k=='time'&&!RegExp(r'^([01]\d|2[0-3]):[0-5]\d$').hasMatch(t))return 'HH:mm 형식';
+              return null;
+            })),
+        ],
+      ])))),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('취소')),FilledButton(onPressed:(){if(form.currentState?.validate()==true){FocusScope.of(ctx).unfocus();Navigator.pop(ctx,true);}},child:const Text('저장'))],
+    )));
+    final data=<String,dynamic>{for(final e in cs.entries)e.key:e.value.text.trim().isEmpty?null:e.value.text.trim(),...choices};
+    for(final c in cs.values)c.dispose();
+    if(accepted==true&&mounted){
+      for(final k in {...amountFields,'quantity'}){if(data[k]!=null)data[k]=int.tryParse(data[k].toString().replaceAll(',',''));}
       await act('edit',{'id':o['id'],'fields':data});
     }
+  }
+  Future<void> openFlowerOrder(Json o) async {
+    final yes=await inputDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+      title:const Text('꽃팡 발주 준비'),
+      content:const Text('꽃팡 사이트를 브라우저에서 엽니다. 로그인 및 2차 인증은 직접 진행해주세요. 현재 자동 입력·발주 기능은 연결되지 않았습니다. 배송지 검색 후 상품 및 최종 결제액을 확인하고 직접 발주해주세요.'),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('닫기')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('꽃팡 열기'))],
+    ));
+    if(yes==true&&mounted)await act('openOrderSite');
+  }
+  Future<void> copyOrderField(Json o,String k) async {
+    final v=value(o,k);if(v.isEmpty)return;
+    await Clipboard.setData(ClipboardData(text:v));toast('${fields[k]} 복사 완료');
   }
   Future<void> review(Json o) async {
     final candidates=orders.where((x)=>x['group']==o['group'] && ['WAITING','REVIEW'].contains(x['status'])).toList();
@@ -341,14 +385,17 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           const SizedBox(height:12),Text(value(o,'product').isEmpty?'제품 미확인':value(o,'product'),style:Theme.of(context).textTheme.titleLarge),
           Align(alignment:Alignment.centerRight,child:Text(money(o['price']),style:Theme.of(context).textTheme.titleLarge)),
           const Divider(height:24),
-          for(final k in ['orderer','date','time','place','ribbon','notes'])Padding(padding:const EdgeInsets.only(bottom:12),child:Row(crossAxisAlignment:CrossAxisAlignment.start,children:[SizedBox(width:112,child:Text(fields[k]!,style:TextStyle(color:Theme.of(context).colorScheme.onSurfaceVariant,fontSize:15))),Expanded(child:Text(value(o,k).isEmpty?'미확인':value(o,k)))])),
+          for(final k in ['orderer','recipient','mobile','quantity','date','deliveryMode','time','place','ribbon','ribbonSender1'])Padding(padding:const EdgeInsets.only(bottom:8),child:Row(crossAxisAlignment:CrossAxisAlignment.center,children:[SizedBox(width:112,child:Text(fields[k]!,style:TextStyle(color:Theme.of(context).colorScheme.onSurfaceVariant,fontSize:14))),Expanded(child:Text(value(o,k).isEmpty?'미확인':value(o,k))),if(value(o,k).isNotEmpty)IconButton(tooltip:'복사',visualDensity:VisualDensity.compact,onPressed:()=>copyOrderField(o,k),icon:const Icon(Icons.copy_outlined,size:16))])),
+          ExpansionTile(title:const Text('전체 꽃팡 발주 정보'),tilePadding:EdgeInsets.zero,children:[
+            for(final k in fields.keys)ListTile(dense:true,contentPadding:EdgeInsets.zero,title:Text(fields[k]!,style:const TextStyle(fontSize:13)),subtitle:Text(value(o,k).isEmpty?'미확인':value(o,k)),trailing:value(o,k).isEmpty?null:IconButton(tooltip:'복사',onPressed:()=>copyOrderField(o,k),icon:const Icon(Icons.copy_outlined,size:17))),
+          ]),
           if(value(o,'reason').isNotEmpty)Text(value(o,'reason'),style:const TextStyle(fontSize:14)),
           Wrap(spacing:8,children:[
             TextButton.icon(onPressed:()=>showOriginals(o),icon:const Icon(Icons.chat_outlined),label:const Text('원본 메시지 보기')),
             TextButton.icon(onPressed:()=>confirmDelete('주문 삭제',st=='PAID'?'확정 매출과 주문자 통계에서도 제외됩니다. 실제 환불은 수행하지 않습니다. 삭제한 주문은 복구할 수 없습니다.':'이 주문을 삭제할까요? 주문 통계에서 제외되며 복구할 수 없습니다. 수집된 메시지 기록은 보관 정책에 따라 남을 수 있습니다.','deleteOrder',{'id':o['id']}),icon:const Icon(Icons.delete_outline),label:const Text('삭제'),style:TextButton.styleFrom(foregroundColor:Theme.of(context).colorScheme.error)),
           ]),
           if(st=='MANUAL_PENDING')SizedBox(width:double.infinity,child:OutlinedButton.icon(onPressed:()async{if(await act('retry'))toast('재분석을 요청했습니다. API 설정을 확인해주세요.');},icon:const Icon(Icons.refresh),label:const Text('재분석'))),
-          if(['WAITING','REVIEW'].contains(st))Row(children:[Expanded(child:OutlinedButton(onPressed:()=>edit(o),child:const Text('수정'))),const SizedBox(width:10),Expanded(flex:2,child:FilledButton(onPressed:st=='WAITING'?()=>toast('주문 홈페이지 연동은 다음 버전에서 제공됩니다.'):null,child:const Text('주문하기')))]),
+          if(['WAITING','REVIEW'].contains(st))Row(children:[Expanded(child:OutlinedButton(onPressed:()=>edit(o),child:const Text('수정'))),const SizedBox(width:10),Expanded(flex:2,child:FilledButton(onPressed:()=>openFlowerOrder(o),child:const Text('꽃팡 열기')))]),
           if(st=='WAITING')SizedBox(width:double.infinity,child:OutlinedButton.icon(onPressed:()=>confirmPayment(o),icon:const Icon(Icons.payments_outlined),label:const Text('매출 확정'))),
           if(st=='PAID')...[
             Text('확정 매출: ${money(o['paidAmount'])} · ${value(o,'paidDate')}'),
@@ -469,7 +516,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     Card(child:Column(children:[
       ListTile(leading:const Icon(Icons.lock_outline),title:const Text('사이트 아이디 / 비밀번호'),subtitle:Text(settings['hasSiteId']==true&&settings['hasSitePassword']==true?'계정 등록됨 · 암호화 저장':'계정 미등록'),trailing:const Icon(Icons.chevron_right),onTap:configureSite),
       if(settings['hasSiteId']==true||settings['hasSitePassword']==true)ListTile(title:const Text('사이트 계정 삭제'),onTap:()=>confirmDelete('사이트 계정 삭제','휴대폰에 저장된 아이디와 비밀번호를 삭제합니다.','clearSite')),
-      const ListTile(leading:Icon(Icons.info_outline),title:Text('로그인 연동 준비'),subtitle:Text('저장된 정보는 추후 꽃 주문 사이트 로그인 모듈에서 사용합니다. 현재 자동 로그인과 주문 전송은 미연동입니다.')),
+      const ListTile(leading:Icon(Icons.info_outline),title:Text('로그인 연동 준비'),subtitle:Text('꽃팡 발주 양식 및 사이트 열기 지원. 로그인·2차 인증·배송지 검색·발주는 직접 진행합니다.')),
     ])),
     const SizedBox(height:12),Text('저장소',style:Theme.of(context).textTheme.titleLarge),
     Card(child:Column(children:[
@@ -481,7 +528,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       if(usage.isEmpty)const ListTile(title:Text('기록된 사용량 없음')),
       for(final u in usage)ListTile(title:Text(value(u,'day')),subtitle:Text('입력 ${u['input']} · 출력 ${u['output']} 토큰'),trailing:Text('${u['calls']}회')),
     ])),
-    const SizedBox(height:16),const Text('FlowerAuto v0.4.3 · 로컬 저장 / 주문 홈페이지 연동 예정',textAlign:TextAlign.center,style:TextStyle(fontSize:14)),
+    const SizedBox(height:16),const Text('FlowerAuto v0.4.4 · 로컬 저장 / 꽃팡 발주 준비',textAlign:TextAlign.center,style:TextStyle(fontSize:14)),
   ]);
   @override Widget build(BuildContext context)=>Scaffold(
     appBar:AppBar(title:Text(['대시보드','주문현황','설정'][tab]),actions:[IconButton(tooltip:'새로고침',onPressed:refresh,icon:const Icon(Icons.refresh))]),

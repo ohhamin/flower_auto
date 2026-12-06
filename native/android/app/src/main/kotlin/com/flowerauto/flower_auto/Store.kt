@@ -104,7 +104,7 @@ class Config(c:Context) {
         check(e.commit())
     }
 }
-class Store private constructor(c:Context):SQLiteOpenHelper(c,"flower.db",null,2) {
+class Store private constructor(c:Context):SQLiteOpenHelper(c,"flower.db",null,3) {
     companion object {
         @Volatile private var instance:Store?=null
         fun get(c:Context)=instance ?: synchronized(this) { instance ?: Store(c.applicationContext).also { instance=it } }
@@ -126,6 +126,17 @@ class Store private constructor(c:Context):SQLiteOpenHelper(c,"flower.db",null,2
             db.execSQL("DROP INDEX IF EXISTS msg_queue")
             db.execSQL("CREATE INDEX msg_queue ON messages(state,retry_at,received)")
             db.execSQL("CREATE INDEX IF NOT EXISTS msg_time ON messages(ts)")
+        }
+        if(old<3) {
+            // Preserve all encrypted order fields; upgrade only unfinished legacy order status.
+            db.rawQuery("SELECT id,data FROM orders WHERE status='WAITING'",null).use { c ->
+                val changed=mutableListOf<String>()
+                while(c.moveToNext()) {
+                    val o=JSONObject(Vault.open(c.getString(1)))
+                    if(!FlowerOrderForm.complete(o)) changed.add(c.getString(0))
+                }
+                changed.forEach { db.execSQL("UPDATE orders SET status='REVIEW' WHERE id=?",arrayOf<Any?>(it)) }
+            }
         }
     }
     fun ingest(id:String,group:String,source:String,sender:String,body:String,ts:Long,manual:Boolean=false):Boolean {
@@ -167,7 +178,7 @@ class Store private constructor(c:Context):SQLiteOpenHelper(c,"flower.db",null,2
         val a=JSONArray()
         val sql="SELECT id,grp,data,status,created,updated FROM orders"+(if(group!=null) " WHERE grp=?" else "")+" ORDER BY updated DESC LIMIT "+limit
         readableDatabase.rawQuery(sql,if(group!=null) arrayOf(group) else emptyArray()).use { c ->
-            while(c.moveToNext()) { val j=JSONObject(Vault.open(c.getString(2)));j.put("id",c.getString(0));j.put("group",c.getString(1));j.put("status",c.getString(3));j.put("created",c.getLong(4));j.put("updated",c.getLong(5));a.put(j) }
+            while(c.moveToNext()) { val j=JSONObject(Vault.open(c.getString(2)));j.put("id",c.getString(0));j.put("group",c.getString(1));j.put("status",if(c.getString(3)=="WAITING" && !FlowerOrderForm.complete(j)) "REVIEW" else c.getString(3));j.put("created",c.getLong(4));j.put("updated",c.getLong(5));a.put(j) }
         };return a
     }
     private fun manualId(id:String)=digest("manual-placeholder|"+id)
@@ -326,8 +337,8 @@ class Store private constructor(c:Context):SQLiteOpenHelper(c,"flower.db",null,2
                 val originals=(ids.distinct().map { byId.getValue(it) }+contextIds.map { contextById.getValue(it) }).sortedBy { it.getLong("time") }
                 val fields=item.optJSONObject("fields") ?: JSONObject()
                 val data=obj("action" to action,"target" to item.optString("target",""),"sender" to byId.getValue(ids.first()).getString("sender"),"source" to byId.getValue(ids.first()).getString("source"),"message_ids" to JSONArray(ids),"reason" to (if(manual && rawAction!="ORDER") "수동 입력 · 확인 필요 · "+item.optString("reason") else item.optString("reason")),"originals" to JSONArray(originals))
-                for(k in listOf("orderer","product","price","date","time","place","ribbon","notes")) data.put(k,fields.opt(k) ?: JSONObject.NULL)
-                normalizeFields(data)
+                for(k in FlowerOrderForm.fields) data.put(k,fields.opt(k) ?: JSONObject.NULL)
+                normalizeFields(data,action=="ORDER" || action=="UNCERTAIN")
                 val complete=complete(data)
                 val status=if(action=="ORDER" && complete) "WAITING" else if(action=="CHANGE" || action=="CANCEL") "CHANGE_REVIEW" else "REVIEW"
                 val id=digest(group+"|"+action+"|"+ids.sorted().joinToString(",")+"|"+fields.toString())
@@ -346,20 +357,8 @@ class Store private constructor(c:Context):SQLiteOpenHelper(c,"flower.db",null,2
             return inserted
         } finally { db.endTransaction() }
     }
-    private fun normalizeFields(o:JSONObject) {
-        for(k in listOf("orderer","product","place","ribbon","notes")) if(!o.isNull(k) && (o.opt(k) !is String || o.optString(k).isBlank())) o.put(k,JSONObject.NULL)
-        if(!o.isNull("price")) {
-            val raw=o.opt("price").toString()
-            val price=raw.toLongOrNull()
-            o.put("price",if(price!=null && price>=0) price else JSONObject.NULL)
-        }
-        if(!o.isNull("date")) try { java.time.LocalDate.parse(o.getString("date")) } catch(_:Exception) { o.put("date",JSONObject.NULL) }
-        if(!o.isNull("time")) try {
-            require(Regex("([01][0-9]|2[0-3]):[0-5][0-9]").matches(o.getString("time")))
-            java.time.LocalTime.parse(o.getString("time"))
-        } catch(_:Exception) { o.put("time",JSONObject.NULL) }
-    }
-    private fun complete(o:JSONObject)=listOf("orderer","product","price","date","time","place","ribbon").all { !o.isNull(it) && o.optString(it).isNotBlank() }
+    private fun normalizeFields(o:JSONObject,defaults:Boolean=true) = FlowerOrderForm.normalize(o,defaults)
+    private fun complete(o:JSONObject)=FlowerOrderForm.complete(o)
     fun order(id:String):JSONObject? {
         readableDatabase.rawQuery("SELECT id,grp,data,status,created,updated FROM orders WHERE id=?",arrayOf(id)).use { c ->
             if(!c.moveToFirst()) return null
@@ -369,7 +368,7 @@ class Store private constructor(c:Context):SQLiteOpenHelper(c,"flower.db",null,2
     fun edit(id:String,fields:JSONObject) {
         val old=order(id) ?: error("Order not found")
         require(old.getString("status") in listOf("WAITING","REVIEW"))
-        for(k in listOf("orderer","product","price","date","time","place","ribbon","notes")) if(fields.has(k)) old.put(k,fields.get(k))
+        for(k in FlowerOrderForm.fields) if(fields.has(k)) old.put(k,fields.get(k))
         normalizeFields(old)
         val status=if(complete(old)) "WAITING" else "REVIEW"
         writableDatabase.execSQL("UPDATE orders SET data=?,status=?,updated=? WHERE id=?",arrayOf<Any?>(Vault.seal(old.toString()),status,System.currentTimeMillis(),id))
@@ -384,7 +383,7 @@ class Store private constructor(c:Context):SQLiteOpenHelper(c,"flower.db",null,2
                 val old=order(target) ?: error("Order not found")
                 require(old.getString("group")==proposal.getString("group") && old.getString("status") in listOf("WAITING","REVIEW"))
                 val cancel=proposal.getString("action")=="CANCEL"
-                if(!cancel) for(k in listOf("orderer","product","price","date","time","place","ribbon","notes")) if(!proposal.isNull(k) && proposal.optString(k).isNotBlank()) old.put(k,proposal.get(k))
+                if(!cancel) for(k in FlowerOrderForm.fields) if(!proposal.isNull(k) && proposal.optString(k).isNotBlank()) old.put(k,proposal.get(k))
                 val originals=((old.optJSONArray("originals") ?: JSONArray()).objects()+(proposal.optJSONArray("originals") ?: JSONArray()).objects()).distinctBy { it.getString("id") }.sortedBy { it.getLong("time") }
                 old.put("originals",JSONArray(originals))
                 old.put("message_ids",JSONArray(originals.map { it.getString("id") }))
