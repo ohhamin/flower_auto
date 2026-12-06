@@ -154,3 +154,6 @@ test/widget_test.dart          기본 표시 로직 테스트
 - GitHub Settings > Secrets and variables > Actions > New repository secret에서 FLOWER_KEYSTORE_BASE64(파일 Base64), FLOWER_STORE_PASSWORD, FLOWER_KEY_ALIAS(flowerauto), FLOWER_KEY_PASSWORD 등록. 네 개 모두 입력해야 release 빌드, 전부 없으면 debug만 빌드. 일부 누락 시 실패.
 - Actions > FlowerAuto Android > Run workflow 실행. 성공한 FlowerAuto-release 아티팩트의 app-release.apk를 사용. `adb install -r app-release.apk`. 동일 패키지/동일 서명 키/호환 버전이면 기존 데이터 유지. 기존 debug 서명과 release 키가 다르면 업데이트 불가능하므로 최초 전환 전 데이터 손실에 주의(앱 삭제 시 DB 및 Keystore 삭제; 현재 백업 미지원). 이후 키 변경 금지. 로컬 release 빌드는 FLOWER_KEYSTORE_PATH(절대경로), FLOWER_STORE_PASSWORD, FLOWER_KEY_ALIAS, FLOWER_KEY_PASSWORD 환경변수 지정 후 bootstrap 및 flutter build apk --release.
 - GitHub Secrets 값은 외부에서 확인/등록하지 않았음. 서명된 APK 생성은 사용자 등록 후 검증 필요.
+
+## 17. v0.4.1 빌드 수정
+- Actions #5에서 매출확정 날짜 정규식 삽입 시 소스 일부가 중복되어 Flutter 분석 실패. 중복 제거, 정규식 복원 및 주문/대시보드 기능 유지.
