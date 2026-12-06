@@ -58,11 +58,12 @@ class Home extends StatefulWidget {
   @override State<Home> createState()=>_HomeState();
 }
 class _HomeState extends State<Home> with WidgetsBindingObserver {
-  int tab=0,groupLimit=300,orderLimit=500;
+  int tab=0,orderLimit=500;
   bool loading=false,initial=true;
-  List<Json> groups=[],orders=[],usage=[];
+  List<Json> orders=[],usage=[];
+  Json dashboard={};
   Json settings={};
-  String search='',sourceFilter='전체',orderFilter='전체',error='';
+  String orderFilter='전체',error='';
   Timer? timer;
   @override void initState(){
     super.initState();WidgetsBinding.instance.addObserver(this);
@@ -73,11 +74,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Future<void> refresh() async {
     if(loading)return;loading=true;
     try {
-      final g=await Native.list('groups',{'limit':groupLimit});
-      final o=await Native.list('orders',{'limit':orderLimit});
+      final stats=await Native.call('dashboard') as Json;
+      final o=tab==1?await Native.list('orders',{'limit':orderLimit}):orders;
       final s=await Native.call('settings') as Json;
       final u=tab==2?await Native.list('usage'):usage;
-      if(mounted)setState((){groups=g;orders=o;settings=s;usage=u;initial=false;error='';});
+      if(mounted)setState((){dashboard=stats;orders=o;settings=s;usage=u;initial=false;error='';});
     }catch(e){if(mounted)setState((){error='데이터를 읽지 못했습니다. 다시 시도해주세요.';initial=false;});}
     finally{loading=false;}
   }
@@ -86,13 +87,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     try{await Native.call(method,args);await refresh();return true;}
     catch(e){toast(e is PlatformException ? (e.message??'처리 실패'):'처리 실패');return false;}
   }
-  Future<void> manual({Json? group}) async {
-    final sender=TextEditingController(text:group==null?'':value(group,'sender'));
+  Future<void> manual() async {
+    final sender=TextEditingController();
     final body=TextEditingController();
     final accepted=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
       title:const Text('메시지 수동 추가'),
       content:SizedBox(width:500,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
-        TextField(controller:sender,decoration:const InputDecoration(labelText:'발신자 (선택)'),readOnly:group!=null),
+        TextField(controller:sender,decoration:const InputDecoration(labelText:'발신자 (선택)')),
         const SizedBox(height:12),
         TextField(controller:body,minLines:5,maxLines:12,decoration:const InputDecoration(labelText:'원본 메시지',hintText:'주문 내용을 붙여넣으세요.')),
         const SizedBox(height:12),const Text('자동 분석을 켜면 주문정보를 추출합니다. API가 꺼져 있으면 분석대기로 저장됩니다.'),
@@ -101,7 +102,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     ));
     final text=body.text.trim(),who=sender.text.trim();sender.dispose();body.dispose();
     if(accepted==true && text.isNotEmpty){
-      if(await act('manual',{'sender':who,'text':text,if(group!=null)'group':group['group']})){
+      if(await act('manual',{'sender':who,'text':text})){
         toast('메시지를 저장했습니다. 분석 결과는 주문현황에 표시됩니다.');
       }
     }
@@ -142,30 +143,88 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Widget pill(String text,{bool emph=false})=>Container(padding:const EdgeInsets.symmetric(horizontal:10,vertical:5),decoration:BoxDecoration(color:emph?Theme.of(context).colorScheme.primaryContainer:Theme.of(context).colorScheme.surfaceContainerHighest,borderRadius:BorderRadius.circular(8)),child:Text(text,style:const TextStyle(fontSize:14,fontWeight:FontWeight.w600)));
   Widget empty(String text)=>Center(child:Padding(padding:const EdgeInsets.all(32),child:Text(text,textAlign:TextAlign.center)));
   Widget chips(List<String> values,String selected,ValueChanged<String> change)=>SingleChildScrollView(scrollDirection:Axis.horizontal,child:Row(children:values.map((s)=>Padding(padding:const EdgeInsets.only(right:8),child:ChoiceChip(label:Text(s),selected:selected==s,onSelected:(_)=>change(s)))).toList()));
-  Widget messagesPage(){
-    final list=groups.where((g){
-      final match=sourceFilter=='전체'||(sourceFilter=='미분석'?(g['pending'] as int)>0:source(g['source'].toString())==sourceFilter);
-      return match&&('${g['sender']} ${g['text']}'.toLowerCase().contains(search.toLowerCase()));
-    }).toList();
-    return Column(children:[
-      if(settings['permission']!=true) Padding(padding:const EdgeInsets.all(12),child:Card(child:ListTile(leading:const Icon(Icons.notifications_off_outlined),title:const Text('알림 접근 권한이 필요합니다'),subtitle:const Text('권한을 허용해야 새 메시지를 수집합니다.'),trailing:const Icon(Icons.chevron_right),onTap:()=>act('permission')))),
-      Padding(padding:const EdgeInsets.fromLTRB(16,10,16,6),child:TextField(onChanged:(s)=>setState(()=>search=s),decoration:const InputDecoration(prefixIcon:Icon(Icons.search),hintText:'발신자 또는 최근 메시지 검색'))),
-      Padding(padding:const EdgeInsets.symmetric(horizontal:16),child:chips(['전체','카카오톡','문자','수동','미분석'],sourceFilter,(s)=>setState(()=>sourceFilter=s))),
-      Expanded(child:list.isEmpty?empty('표시할 메시지가 없습니다.\n알림 권한을 허용하거나 수동 메시지를 추가하세요.'):RefreshIndicator(onRefresh:refresh,child:ListView.builder(padding:const EdgeInsets.all(12),itemCount:list.length+1,itemBuilder:(ctx,i){
-        if(i==list.length)return groups.length>=groupLimit?TextButton(onPressed:(){groupLimit+=300;refresh();},child:const Text('더 보기')):const SizedBox(height:12);
-        final g=list[i];return Card(child:InkWell(borderRadius:BorderRadius.circular(12),onTap:()=>Navigator.push(context,MaterialPageRoute(builder:(_)=>ThreadPage(group:g,onAdd:()=>manual(group:g)))),child:Padding(padding:const EdgeInsets.all(16),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-          Row(children:[pill(source(value(g,'source'))),const SizedBox(width:8),Expanded(child:Text(value(g,'sender'),style:Theme.of(context).textTheme.titleMedium,maxLines:1,overflow:TextOverflow.ellipsis)),Text(stamp(g['time']),style:const TextStyle(fontSize:13))]),
-          const SizedBox(height:10),Text(value(g,'text'),maxLines:3,overflow:TextOverflow.ellipsis),
-          const SizedBox(height:12),Row(children:[pill((g['pending'] as int)>0?'분석대기 ${g['pending']}건':status(value(g,'state')),emph:(g['pending'] as int)>0),const Spacer(),Text('${g['count']}개 메시지'),const Icon(Icons.chevron_right)]),
-        ]))));
-      }))),
-    ]);
+  int stat(String k)=> (dashboard[k] as num?)?.toInt() ?? 0;
+  String count(int n)=>n.toString().replaceAllMapped(RegExp(r'\B(?=(\d{3})+(?!\d))'),(_)=>',');
+  void openOrders(String filter){setState((){orderFilter=filter;tab=1;});refresh();}
+  Widget metric(String title,int n,IconData icon,{VoidCallback? onTap}){
+    final c=Theme.of(context).colorScheme;
+    return Card(child:InkWell(onTap:onTap,borderRadius:BorderRadius.circular(12),child:Padding(
+      padding:const EdgeInsets.all(16),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+        Icon(icon,color:c.primary,size:23),const SizedBox(height:12),
+        Text(count(n),style:const TextStyle(fontSize:29,fontWeight:FontWeight.w700)),
+        const SizedBox(height:4),Text(title,style:TextStyle(fontSize:15,color:c.onSurfaceVariant)),
+      ]))));
+  }
+  Widget dashboardPage(){
+    final c=Theme.of(context).colorScheme;
+    final days=(dashboard['days'] as List? ?? []).cast<Json>();
+    final maxCount=days.fold<int>(1,(a,b){final n=(b['received'] as num?)?.toInt()??0;return n>a?n:a;});
+    final total=stat('todayReceived'),done=stat('todayDone');
+    final progress=total==0?0.0:(done/total).clamp(0.0,1.0).toDouble();
+    final ready=settings['permission']==true && settings['hasKey']==true && settings['ai']==true && settings['consent']==true;
+    return RefreshIndicator(onRefresh:refresh,child:ListView(physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.fromLTRB(16,10,16,24),children:[
+      Container(padding:const EdgeInsets.all(20),decoration:BoxDecoration(color:c.primaryContainer,borderRadius:BorderRadius.circular(22)),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+        Row(children:[Icon(Icons.local_florist_outlined,color:c.onPrimaryContainer,size:26),const SizedBox(width:8),Text('FlowerAuto',style:TextStyle(color:c.onPrimaryContainer,fontSize:17,fontWeight:FontWeight.w700)),const Spacer(),Icon(ready?Icons.check_circle_outline:Icons.info_outline,color:c.onPrimaryContainer)]),
+        const SizedBox(height:18),Text('오늘의 주문',style:TextStyle(color:c.onPrimaryContainer,fontSize:20)),
+        const SizedBox(height:5),Text('${count(stat('todayOrders'))}건',style:TextStyle(color:c.onPrimaryContainer,fontSize:42,fontWeight:FontWeight.w800)),
+        Text('오늘 등록된 신규 주문 · 확인필요 포함',style:TextStyle(color:c.onPrimaryContainer,fontSize:14)),
+        const SizedBox(height:16),SizedBox(width:double.infinity,child:FilledButton.icon(onPressed:()=>openOrders('전체'),icon:const Icon(Icons.arrow_forward),label:const Text('주문현황 보기'))),
+      ])),
+      const SizedBox(height:22),Text('처리할 주문',style:Theme.of(context).textTheme.titleLarge),
+      Row(children:[Expanded(child:metric('주문대기',stat('waiting'),Icons.inventory_2_outlined,onTap:()=>openOrders('주문대기'))),const SizedBox(width:10),Expanded(child:metric('확인필요',stat('review'),Icons.fact_check_outlined,onTap:()=>openOrders('확인필요')))]),
+      Card(child:ListTile(leading:Icon(Icons.change_circle_outlined,color:c.primary),title:const Text('변경·취소 확인'),trailing:Text('${count(stat('changeReview'))}건',style:const TextStyle(fontSize:21,fontWeight:FontWeight.w700)),onTap:()=>openOrders('변경·취소 확인'))),
+      const SizedBox(height:22),Text('오늘의 메시지 처리',style:Theme.of(context).textTheme.titleLarge),
+      Card(child:Padding(padding:const EdgeInsets.all(17),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+        Row(children:[const Text('처리율'),const Spacer(),Text('${(progress*100).round()}%',style:const TextStyle(fontSize:24,fontWeight:FontWeight.bold))]),
+        const SizedBox(height:12),ClipRRect(borderRadius:BorderRadius.circular(10),child:LinearProgressIndicator(value:progress,minHeight:9)),
+        const SizedBox(height:16),Text('처리 ${count(done)} / 수신 ${count(total)}건'),
+        const SizedBox(height:10),Text('카카오톡 ${count(stat('todayKakao'))} · 문자 ${count(stat('todaySms'))} · 수동 ${count(stat('todayManual'))}',style:TextStyle(fontSize:14,color:c.onSurfaceVariant)),
+        const Divider(height:26),
+        Row(children:[const Expanded(child:Text('전체 미분석')),Text('${count(stat('pending'))}건')]),
+        const SizedBox(height:9),Row(children:[const Expanded(child:Text('전체 분석 실패')),Text('${count(stat('failed'))}건',style:TextStyle(color:stat('failed')>0?c.error:c.onSurface))]),
+        if(stat('failed')>0 || stat('pending')>0) Align(alignment:Alignment.centerRight,child:TextButton.icon(onPressed:()async{if(await act('retry'))toast('재분석을 예약했습니다.');},icon:const Icon(Icons.refresh),label:const Text('재분석'))),
+      ]))),
+      const SizedBox(height:22),Text('최근 7일 수신 추이',style:Theme.of(context).textTheme.titleLarge),
+      Card(child:Padding(padding:const EdgeInsets.all(16),child:Column(children:[
+        SizedBox(height:165,child:Row(crossAxisAlignment:CrossAxisAlignment.end,children:[
+          for(final day in days)Expanded(child:Padding(padding:const EdgeInsets.symmetric(horizontal:3),child:Column(mainAxisAlignment:MainAxisAlignment.end,children:[
+            FittedBox(fit:BoxFit.scaleDown,child:Text(count((day['received'] as num?)?.toInt()??0),style:const TextStyle(fontSize:12))),
+            const SizedBox(height:4),
+            Container(height:8+110*((day['received'] as num?)?.toInt()??0)/maxCount,width:25,decoration:BoxDecoration(color:day==days.last?c.primary:c.primaryContainer,borderRadius:BorderRadius.circular(6))),
+            const SizedBox(height:6),Text(value(day,'label'),style:const TextStyle(fontSize:11)),
+          ]))),
+        ])),
+        const SizedBox(height:8),Text('현재 보관 중인 원문 기준 · 삭제된 메시지는 집계 제외',style:TextStyle(color:c.onSurfaceVariant,fontSize:12)),
+      ]))),
+      const SizedBox(height:22),Text('자동화 상태',style:Theme.of(context).textTheme.titleLarge),
+      Card(child:Column(children:[
+        ListTile(leading:Icon(settings['permission']==true?Icons.notifications_active_outlined:Icons.notifications_off_outlined),title:const Text('알림 수집 권한'),subtitle:Text(settings['permission']==true?'허용됨':'허용 필요'),onTap:()=>act('permission'),trailing:const Icon(Icons.chevron_right)),
+        ListTile(leading:const Icon(Icons.auto_awesome_outlined),title:const Text('AI 자동 분석'),subtitle:Text(ready?'활성화됨':'설정 확인 필요'),onTap:(){setState(()=>tab=2);refresh();},trailing:const Icon(Icons.chevron_right)),
+        ListTile(leading:const Icon(Icons.schedule_outlined),title:const Text('최근 메시지 수집'),subtitle:Text(stamp(dashboard['lastReceived']))),
+        ListTile(leading:const Icon(Icons.data_usage),title:const Text('오늘 API 사용량'),subtitle:Text('입력 ${count(stat('input'))} · 출력 ${count(stat('output'))} 토큰'),trailing:Text('${count(stat('calls'))}회')),
+      ])),
+      const SizedBox(height:8),Text('알림으로 실제 수집된 메시지만 집계합니다.',style:TextStyle(fontSize:13,color:c.onSurfaceVariant),textAlign:TextAlign.center),
+    ]));
+  }
+  Future<void> showOriginals(Json o) async {
+    final rows=((o['originals'] as List?)??[]).cast<Json>().toList()
+      ..sort((a,b)=>(a['time'] as num? ?? 0).compareTo(b['time'] as num? ?? 0));
+    await showModalBottomSheet<void>(context:context,isScrollControlled:true,showDragHandle:true,useSafeArea:true,builder:(ctx)=>SizedBox(
+      height:MediaQuery.sizeOf(ctx).height*.78,child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+        Padding(padding:const EdgeInsets.fromLTRB(20,0,20,8),child:Text('주문 원본 메시지',style:Theme.of(ctx).textTheme.titleLarge)),
+        Padding(padding:const EdgeInsets.symmetric(horizontal:20),child:Text('${value(o,'sender')} · ${rows.length}개 메시지')),
+        Expanded(child:ListView.builder(padding:const EdgeInsets.all(16),itemCount:rows.length,itemBuilder:(ctx,i){final m=rows[i];return Card(child:Padding(padding:const EdgeInsets.all(16),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+          Text('${value(m,'sender')} · ${source(value(m,'source'))} · ${stamp(m['time'])}',style:TextStyle(fontSize:13,color:Theme.of(ctx).colorScheme.onSurfaceVariant)),
+          const SizedBox(height:10),SelectableText(value(m,'text'),style:const TextStyle(fontSize:18,height:1.45)),
+        ])));})),
+        Padding(padding:const EdgeInsets.all(16),child:SizedBox(width:double.infinity,child:FilledButton.tonal(onPressed:()=>Navigator.pop(ctx),child:const Text('닫기')))),
+      ])));
   }
   Widget orderPage(){
     final list=orders.where((o)=>orderFilter=='전체'||status(value(o,'status'))==orderFilter).toList();
     return Column(children:[
       Padding(padding:const EdgeInsets.fromLTRB(16,12,16,0),child:Row(children:[
-        for(final s in ['주문대기','확인필요','변경·취소 확인']) Expanded(child:Card(child:Padding(padding:const EdgeInsets.symmetric(vertical:12,horizontal:4),child:Column(children:[Text('${orders.where((o)=>status(value(o,'status'))==s).length}',style:Theme.of(context).textTheme.titleLarge),Text(s,style:const TextStyle(fontSize:12))])))),
+        for(final s in ['주문대기','확인필요','변경·취소 확인']) Expanded(child:Card(child:Padding(padding:const EdgeInsets.symmetric(vertical:12,horizontal:4),child:Column(children:[Text('${stat(s=='주문대기'?'waiting':s=='확인필요'?'review':'changeReview')}',style:Theme.of(context).textTheme.titleLarge),Text(s,style:const TextStyle(fontSize:12))])))),
       ])),
       Padding(padding:const EdgeInsets.symmetric(horizontal:16),child:chips(['전체','주문대기','확인필요','변경·취소 확인','취소','변경 반영','반려'],orderFilter,(s)=>setState(()=>orderFilter=s))),
       Padding(padding:const EdgeInsets.fromLTRB(16,4,16,8),child:SizedBox(width:double.infinity,child:FilledButton.icon(onPressed:()=>manual(),icon:const Icon(Icons.add),label:const Text('메시지 수동 추가')))),
@@ -179,7 +238,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           const Divider(height:24),
           for(final k in ['date','time','place','ribbon','notes'])Padding(padding:const EdgeInsets.only(bottom:12),child:Row(crossAxisAlignment:CrossAxisAlignment.start,children:[SizedBox(width:112,child:Text(fields[k]!,style:TextStyle(color:Theme.of(context).colorScheme.onSurfaceVariant,fontSize:15))),Expanded(child:Text(value(o,k).isEmpty?'미확인':value(o,k)))])),
           if(value(o,'reason').isNotEmpty)Text(value(o,'reason'),style:const TextStyle(fontSize:14)),
-          TextButton.icon(onPressed:()=>showDialog(context:context,builder:(ctx)=>AlertDialog(title:const Text('주문 원본 메시지'),content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[for(final m in (o['originals'] as List? ?? []))Padding(padding:const EdgeInsets.only(bottom:16),child:SelectableText('${stamp(m['time'])}\n${m['text']}'))])),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('닫기'))])),icon:const Icon(Icons.chat_outlined),label:const Text('원본 메시지 보기')),
+          TextButton.icon(onPressed:()=>showOriginals(o),icon:const Icon(Icons.chat_outlined),label:const Text('원본 메시지 보기')),
           if(['WAITING','REVIEW'].contains(st))Row(children:[Expanded(child:OutlinedButton(onPressed:()=>edit(o),child:const Text('수정'))),const SizedBox(width:10),Expanded(flex:2,child:FilledButton(onPressed:st=='WAITING'?()=>toast('주문 홈페이지 연동은 다음 버전에서 제공됩니다.'):null,child:const Text('주문하기')))]),
           if(st=='CHANGE_REVIEW')SizedBox(width:double.infinity,child:FilledButton(onPressed:()=>review(o),child:const Text('변경·취소 확인'))),
         ])));
@@ -228,30 +287,15 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       if(usage.isEmpty)const ListTile(title:Text('기록된 사용량 없음')),
       for(final u in usage)ListTile(title:Text(value(u,'day')),subtitle:Text('입력 ${u['input']} · 출력 ${u['output']} 토큰'),trailing:Text('${u['calls']}회')),
     ])),
-    const SizedBox(height:16),const Text('FlowerAuto v0.1.0 · 로컬 저장 / 주문 홈페이지 연동 예정',textAlign:TextAlign.center,style:TextStyle(fontSize:14)),
+    const SizedBox(height:16),const Text('FlowerAuto v0.2.0 · 로컬 저장 / 주문 홈페이지 연동 예정',textAlign:TextAlign.center,style:TextStyle(fontSize:14)),
   ]);
   @override Widget build(BuildContext context)=>Scaffold(
-    appBar:AppBar(title:Text(['전체 메시지','주문현황','설정'][tab]),actions:[IconButton(tooltip:'새로고침',onPressed:refresh,icon:const Icon(Icons.refresh))]),
-    body:initial?const Center(child:CircularProgressIndicator()):error.isNotEmpty?empty(error):switch(tab){0=>messagesPage(),1=>orderPage(),_=>settingsPage()},
+    appBar:AppBar(title:Text(['대시보드','주문현황','설정'][tab]),actions:[IconButton(tooltip:'새로고침',onPressed:refresh,icon:const Icon(Icons.refresh))]),
+    body:initial?const Center(child:CircularProgressIndicator()):error.isNotEmpty?empty(error):switch(tab){0=>dashboardPage(),1=>orderPage(),_=>settingsPage()},
     bottomNavigationBar:NavigationBar(selectedIndex:tab,onDestinationSelected:(i){setState(()=>tab=i);refresh();},destinations:const [
-      NavigationDestination(icon:Icon(Icons.chat_bubble_outline),selectedIcon:Icon(Icons.chat_bubble),label:'전체 메시지'),
+      NavigationDestination(icon:Icon(Icons.dashboard_outlined),selectedIcon:Icon(Icons.dashboard),label:'대시보드'),
       NavigationDestination(icon:Icon(Icons.local_florist_outlined),selectedIcon:Icon(Icons.local_florist),label:'주문현황'),
       NavigationDestination(icon:Icon(Icons.settings_outlined),selectedIcon:Icon(Icons.settings),label:'설정'),
     ]),
   );
-}
-class ThreadPage extends StatefulWidget {
-  final Json group; final Future<void> Function() onAdd;
-  const ThreadPage({super.key,required this.group,required this.onAdd});
-  @override State<ThreadPage> createState()=>_ThreadState();
-}
-class _ThreadState extends State<ThreadPage>{
-  List<Json> rows=[];int limit=500;bool loading=true,busy=false;Timer? timer;
-  @override void initState(){super.initState();load();timer=Timer.periodic(const Duration(seconds:5),(_)=>load());}
-  @override void dispose(){timer?.cancel();super.dispose();}
-  Future<void> load() async {if(busy)return;busy=true;try{final x=await Native.list('messages',{'group':widget.group['group'],'limit':limit});if(mounted)setState(()=>rows=x);}catch(_){}finally{busy=false;if(mounted)setState(()=>loading=false);}}
-  @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:Text(value(widget.group,'sender')),actions:[IconButton(tooltip:'메시지 수동 추가',onPressed:()async{await widget.onAdd();await load();},icon:const Icon(Icons.add))]),body:loading?const Center(child:CircularProgressIndicator()):ListView.builder(padding:const EdgeInsets.all(12),itemCount:rows.length+1,itemBuilder:(ctx,i){
-    if(i==rows.length)return rows.length>=limit?TextButton(onPressed:(){limit+=500;load();},child:const Text('더 보기')):const SizedBox(height:12);
-    final m=rows[i];return Card(child:Padding(padding:const EdgeInsets.all(16),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text('${stamp(m['time'])} · ${status(value(m,'state'))}',style:const TextStyle(fontSize:14)),const SizedBox(height:10),SelectableText(value(m,'text')),if(value(m,'error').isNotEmpty)Text(value(m,'error'),style:TextStyle(color:Theme.of(context).colorScheme.error,fontSize:14))])));
-  }));
 }

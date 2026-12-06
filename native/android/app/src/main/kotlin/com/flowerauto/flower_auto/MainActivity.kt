@@ -26,7 +26,7 @@ class MainActivity:FlutterActivity() {
                     val store=Store.get(this);val cfg=Config(this)
                     val args=JSONObject(call.arguments as? String ?: "{}")
                     val out:Any?=when(call.method) {
-                        "groups"->store.groups(args.optInt("limit",300)).toString()
+                        "dashboard"->store.dashboard().toString()
                         "messages"->store.messages("grp=?",arrayOf(args.getString("group")),args.optInt("limit",500)).toString()
                         "orders"->store.orders(limit=args.optInt("limit",500)).toString()
                         "settings"->cfg.public().apply {
@@ -34,7 +34,7 @@ class MainActivity:FlutterActivity() {
                             put("permission",nm.isNotificationListenerAccessGranted(ComponentName(this@MainActivity,CaptureService::class.java)))
                             put("captureError",getSharedPreferences("flower_health",Context.MODE_PRIVATE).getLong("captureError",0))
                         }.toString()
-                        "saveSettings"->{ cfg.save(args);Schedule.queue(this,true);null }
+                        "saveSettings"->{ cfg.save(args);if(args.has("model") || (args.has("key") && args.optString("key").isNotBlank())) store.resetFailures();Schedule.queue(this,true);null }
                         "manual"->{
                             val body=args.getString("text").trim();require(body.isNotEmpty())
                             val sender=args.optString("sender").trim().ifEmpty { "수동 입력" }
@@ -44,7 +44,7 @@ class MainActivity:FlutterActivity() {
                             store.ingest(id,group,"MANUAL",sender,body,System.currentTimeMillis(),true)
                             Schedule.queue(this,true);null
                         }
-                        "retry"->{Schedule.queue(this,true);null}
+                        "retry"->{store.resetFailures();Schedule.queue(this,true);null}
                         "edit"->{store.edit(args.getString("id"),args.getJSONObject("fields"));null}
                         "review"->{store.review(args.getString("id"),args.getBoolean("approve"),args.optString("target"));null}
                         "usage"->store.usageList().toString()

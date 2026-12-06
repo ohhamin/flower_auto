@@ -65,30 +65,39 @@ class Config(c:Context) {
         e.commit()
     }
 }
-class Store private constructor(c:Context):SQLiteOpenHelper(c,"flower.db",null,1) {
+class Store private constructor(c:Context):SQLiteOpenHelper(c,"flower.db",null,2) {
     companion object {
         @Volatile private var instance:Store?=null
         fun get(c:Context)=instance ?: synchronized(this) { instance ?: Store(c.applicationContext).also { instance=it } }
     }
     override fun onConfigure(db:SQLiteDatabase) { db.enableWriteAheadLogging(); db.setForeignKeyConstraintsEnabled(true) }
     override fun onCreate(db:SQLiteDatabase) {
-        db.execSQL("CREATE TABLE messages(id TEXT PRIMARY KEY, grp TEXT NOT NULL, source TEXT NOT NULL, sender TEXT NOT NULL, body TEXT NOT NULL, ts INTEGER NOT NULL, received INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'PENDING', error TEXT, pinned INTEGER NOT NULL DEFAULT 0)")
+        db.execSQL("CREATE TABLE messages(id TEXT PRIMARY KEY, grp TEXT NOT NULL, source TEXT NOT NULL, sender TEXT NOT NULL, body TEXT NOT NULL, ts INTEGER NOT NULL, received INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'PENDING', error TEXT, pinned INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE INDEX msg_group ON messages(grp,ts)")
-        db.execSQL("CREATE INDEX msg_queue ON messages(state,received)")
+        db.execSQL("CREATE INDEX msg_queue ON messages(state,retry_at,received)")
+        db.execSQL("CREATE INDEX msg_time ON messages(ts)")
         db.execSQL("CREATE TABLE orders(id TEXT PRIMARY KEY, grp TEXT NOT NULL, data TEXT NOT NULL, status TEXT NOT NULL, created INTEGER NOT NULL, updated INTEGER NOT NULL)")
         db.execSQL("CREATE INDEX order_group ON orders(grp,updated)")
         db.execSQL("CREATE TABLE usage(day TEXT PRIMARY KEY, input INTEGER NOT NULL, output INTEGER NOT NULL, calls INTEGER NOT NULL)")
     }
-    override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int) { error("Migration required") }
+    override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int) {
+        if(old<2) {
+            db.execSQL("ALTER TABLE messages ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE messages ADD COLUMN retry_at INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("DROP INDEX IF EXISTS msg_queue")
+            db.execSQL("CREATE INDEX msg_queue ON messages(state,retry_at,received)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS msg_time ON messages(ts)")
+        }
+    }
     fun ingest(id:String,group:String,source:String,sender:String,body:String,ts:Long,manual:Boolean=false):Boolean {
         if(body.isBlank()) return false
         val now=System.currentTimeMillis()
         val v=ContentValues().apply { put("id",id);put("grp",group);put("source",source);put("sender",Vault.seal(sender));put("body",Vault.seal(body));put("ts",ts);put("received",if(manual) now-601000 else now) }
         return writableDatabase.insertWithOnConflict("messages",null,v,SQLiteDatabase.CONFLICT_IGNORE)!=-1L
     }
-    fun messages(where:String="1",args:Array<String> = emptyArray(),limit:Int=100):JSONArray {
+    fun messages(where:String="1",args:Array<String> = emptyArray(),limit:Int=100,oldest:Boolean=false):JSONArray {
         val a=JSONArray()
-        readableDatabase.rawQuery("SELECT id,grp,source,sender,body,ts,received,state,error FROM messages WHERE "+where+" ORDER BY ts DESC, id DESC LIMIT "+limit,args).use { c ->
+        readableDatabase.rawQuery("SELECT id,grp,source,sender,body,ts,received,state,error FROM messages WHERE "+where+(if(oldest) " ORDER BY received ASC,ts ASC,id ASC LIMIT " else " ORDER BY ts DESC,id DESC LIMIT ")+limit,args).use { c ->
             while(c.moveToNext()) a.put(obj("id" to c.getString(0),"group" to c.getString(1),"source" to c.getString(2),"sender" to Vault.open(c.getString(3)),"text" to Vault.open(c.getString(4)),"time" to c.getLong(5),"received" to c.getLong(6),"state" to c.getString(7),"error" to c.getString(8)))
         }; return a
     }
@@ -110,19 +119,57 @@ class Store private constructor(c:Context):SQLiteOpenHelper(c,"flower.db",null,1
     }
     fun ready(wait:Int):List<String> {
         val now=System.currentTimeMillis();val a=mutableListOf<String>()
-        readableDatabase.rawQuery("SELECT grp FROM messages WHERE state IN ('PENDING','FAILED') GROUP BY grp HAVING MAX(received)<=? OR MIN(received)<=? ORDER BY MIN(received) LIMIT 12",arrayOf((now-wait*1000L).toString(),(now-600000L).toString())).use { c->while(c.moveToNext()) a.add(c.getString(0)) }
+        readableDatabase.rawQuery("SELECT grp FROM messages WHERE state IN ('PENDING','FAILED') AND retry_at<=? GROUP BY grp HAVING MAX(received)<=? OR MIN(received)<=? ORDER BY MIN(received) LIMIT 12",arrayOf(now.toString(),(now-wait*1000L).toString(),(now-600000L).toString())).use { c->while(c.moveToNext()) a.add(c.getString(0)) }
         return a
     }
-    fun pending(group:String)=messages("grp=? AND state IN ('PENDING','FAILED')",arrayOf(group),50)
-    fun fail(ids:List<String>,why:String) {
+    fun pending(group:String,limit:Int=50)=messages("grp=? AND state IN ('PENDING','FAILED') AND retry_at<=?",arrayOf(group,System.currentTimeMillis().toString()),limit,true)
+    fun fail(ids:List<String>,why:String,permanent:Boolean=false) {
         val db=writableDatabase;db.beginTransaction()
-        try { ids.forEach { db.execSQL("UPDATE messages SET state='FAILED',error=? WHERE id=?",arrayOf(why,it)) };db.setTransactionSuccessful() } finally { db.endTransaction() }
+        try {
+            for(id in ids) {
+                var attempts=0
+                db.rawQuery("SELECT attempts FROM messages WHERE id=?",arrayOf(id)).use { if(it.moveToFirst()) attempts=it.getInt(0)+1 }
+                val retry=if(permanent || attempts>=5) Long.MAX_VALUE else System.currentTimeMillis()+60000L*(1L shl (attempts-1).coerceIn(0,4))
+                db.execSQL("UPDATE messages SET state='FAILED',error=?,attempts=?,retry_at=? WHERE id=?",arrayOf(why,attempts,retry,id))
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
     }
-    fun commit(group:String,pending:List<JSONObject>,items:JSONArray) {
+    fun resetFailures() { writableDatabase.execSQL("UPDATE messages SET attempts=0,retry_at=0 WHERE state='FAILED'") }
+    fun dashboard():JSONObject {
+        val db=readableDatabase
+        val zone=java.time.ZoneId.of("Asia/Seoul")
+        val today=java.time.LocalDate.now(zone)
+        fun boundary(d:java.time.LocalDate)=d.atStartOfDay(zone).toInstant().toEpochMilli().toString()
+        val lo=boundary(today);val hi=boundary(today.plusDays(1))
+        fun number(sql:String,args:Array<String> = emptyArray()):Long = db.rawQuery(sql,args).use { if(it.moveToFirst()) it.getLong(0) else 0L }
+        fun todayMessages(extra:String="1")=number("SELECT COUNT(*) FROM messages WHERE ts>=? AND ts<? AND "+extra,arrayOf(lo,hi))
+        fun orderStatus(status:String)=number("SELECT COUNT(*) FROM orders WHERE status=?",arrayOf(status))
+        val days=JSONArray()
+        for(i in 6 downTo 0) {
+            val day=today.minusDays(i.toLong())
+            days.put(obj("label" to (day.monthValue.toString()+"/"+day.dayOfMonth),"received" to number("SELECT COUNT(*) FROM messages WHERE ts>=? AND ts<?",arrayOf(boundary(day),boundary(day.plusDays(1))))))
+        }
+        return obj(
+            "todayReceived" to todayMessages(),"todayDone" to todayMessages("state IN ('ORDER','NOT_ORDER')"),
+            "todayKakao" to todayMessages("source='KAKAO'"),"todaySms" to todayMessages("source='SMS'"),"todayManual" to todayMessages("source='MANUAL'"),
+            "todayOrders" to number("SELECT COUNT(*) FROM orders WHERE created>=? AND created<? AND status IN ('WAITING','REVIEW','CANCELLED')",arrayOf(lo,hi)),
+            "waiting" to orderStatus("WAITING"),"review" to orderStatus("REVIEW"),"changeReview" to orderStatus("CHANGE_REVIEW"),
+            "pending" to number("SELECT COUNT(*) FROM messages WHERE state='PENDING'"),"failed" to number("SELECT COUNT(*) FROM messages WHERE state='FAILED'"),
+            "lastReceived" to number("SELECT COALESCE(MAX(ts),0) FROM messages"),
+            "input" to number("SELECT input FROM usage WHERE day=?",arrayOf(today.toString())),
+            "output" to number("SELECT output FROM usage WHERE day=?",arrayOf(today.toString())),
+            "calls" to number("SELECT calls FROM usage WHERE day=?",arrayOf(today.toString())),
+            "days" to days)
+    }
+    fun commit(group:String,pending:List<JSONObject>,items:JSONArray,context:List<JSONObject> = emptyList()) {
         val db=writableDatabase;db.beginTransaction()
         try {
             val byId=pending.associateBy { it.getString("id") }
             val valid=byId.keys
+            val contextById=context.associateBy { it.getString("id") }
+            val nonOrders=mutableSetOf<String>()
+            val orderIds=mutableSetOf<String>()
             val seen=mutableSetOf<String>()
             for(item in items.objects()) {
                 val action=item.getString("action")
@@ -130,43 +177,75 @@ class Store private constructor(c:Context):SQLiteOpenHelper(c,"flower.db",null,1
                 val ids=item.getJSONArray("message_ids").let { a->(0 until a.length()).map { a.getString(it) } }
                 require(ids.isNotEmpty() && ids.all { it in valid })
                 seen.addAll(ids)
-                if(action=="NOT_ORDER") continue
+                if(action=="NOT_ORDER") { nonOrders.addAll(ids);continue }
+                orderIds.addAll(ids)
+                val references=item.optJSONArray("context_message_ids") ?: JSONArray()
+                val contextIds=(0 until references.length()).map { references.getString(it) }.distinct()
+                require(contextIds.all { it in contextById }) { "Invalid context message ID" }
+                val originals=(ids.distinct().map { byId.getValue(it) }+contextIds.map { contextById.getValue(it) }).sortedBy { it.getLong("time") }
                 val fields=item.optJSONObject("fields") ?: JSONObject()
-                val data=obj("action" to action,"target" to item.optString("target",""),"sender" to pending.first().getString("sender"),"source" to pending.first().getString("source"),"message_ids" to JSONArray(ids),"reason" to item.optString("reason"),"originals" to JSONArray(ids.map { byId.getValue(it) }))
+                val data=obj("action" to action,"target" to item.optString("target",""),"sender" to pending.first().getString("sender"),"source" to pending.first().getString("source"),"message_ids" to JSONArray(ids),"reason" to item.optString("reason"),"originals" to JSONArray(originals))
                 for(k in listOf("product","price","date","time","place","ribbon","notes")) data.put(k,fields.opt(k) ?: JSONObject.NULL)
-                val complete=listOf("product","price","date","time","place","ribbon").all { !data.isNull(it) && data.optString(it).isNotBlank() }
+                normalizeFields(data)
+                val complete=complete(data)
                 val status=if(action=="ORDER" && complete) "WAITING" else if(action=="CHANGE" || action=="CANCEL") "CHANGE_REVIEW" else "REVIEW"
                 val id=digest(group+"|"+action+"|"+ids.sorted().joinToString(",")+"|"+fields.toString())
                 val v=ContentValues().apply { put("id",id);put("grp",group);put("data",Vault.seal(data.toString()));put("status",status);put("created",System.currentTimeMillis());put("updated",System.currentTimeMillis()) }
                 db.insertWithOnConflict("orders",null,v,SQLiteDatabase.CONFLICT_IGNORE)
-                ids.forEach { db.execSQL("UPDATE messages SET pinned=1 WHERE id=?",arrayOf(it)) }
+                (ids+contextIds).distinct().forEach { db.execSQL("UPDATE messages SET pinned=1 WHERE id=?",arrayOf(it)) }
             }
-            require(seen==valid) { "Incomplete message IDs" }
+            require(seen==valid && nonOrders.intersect(orderIds).isEmpty()) { "Incomplete or contradictory message IDs" }
             valid.forEach { id-> val related=items.objects().filter { x-> val a=x.getJSONArray("message_ids"); (0 until a.length()).any { a.getString(it)==id } }
                 val status=if(related.any { it.getString("action")!="NOT_ORDER" }) "ORDER" else "NOT_ORDER"
-                db.execSQL("UPDATE messages SET state=?,error=NULL WHERE id=?",arrayOf(status,id))
+                db.execSQL("UPDATE messages SET state=?,error=NULL,attempts=0,retry_at=0 WHERE id=?",arrayOf(status,id))
             }
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
     }
+    private fun normalizeFields(o:JSONObject) {
+        for(k in listOf("product","place","ribbon","notes")) if(!o.isNull(k) && (o.opt(k) !is String || o.optString(k).isBlank())) o.put(k,JSONObject.NULL)
+        if(!o.isNull("price")) {
+            val raw=o.opt("price").toString()
+            val price=raw.toLongOrNull()
+            o.put("price",if(price!=null && price>=0) price else JSONObject.NULL)
+        }
+        if(!o.isNull("date")) try { java.time.LocalDate.parse(o.getString("date")) } catch(_:Exception) { o.put("date",JSONObject.NULL) }
+        if(!o.isNull("time")) try {
+            require(Regex("([01][0-9]|2[0-3]):[0-5][0-9]").matches(o.getString("time")))
+            java.time.LocalTime.parse(o.getString("time"))
+        } catch(_:Exception) { o.put("time",JSONObject.NULL) }
+    }
+    private fun complete(o:JSONObject)=listOf("product","price","date","time","place","ribbon").all { !o.isNull(it) && o.optString(it).isNotBlank() }
+    fun order(id:String):JSONObject? {
+        readableDatabase.rawQuery("SELECT id,grp,data,status,created,updated FROM orders WHERE id=?",arrayOf(id)).use { c ->
+            if(!c.moveToFirst()) return null
+            return JSONObject(Vault.open(c.getString(2))).apply { put("id",c.getString(0));put("group",c.getString(1));put("status",c.getString(3));put("created",c.getLong(4));put("updated",c.getLong(5)) }
+        }
+    }
     fun edit(id:String,fields:JSONObject) {
-        val old=orders(limit=5000).objects().firstOrNull { it.getString("id")==id } ?: error("Order not found")
+        val old=order(id) ?: error("Order not found")
         require(old.getString("status") in listOf("WAITING","REVIEW"))
         for(k in listOf("product","price","date","time","place","ribbon","notes")) if(fields.has(k)) old.put(k,fields.get(k))
-        val status=if(listOf("product","price","date","time","place","ribbon").all { !old.isNull(it) && old.optString(it).isNotBlank() }) "WAITING" else "REVIEW"
+        normalizeFields(old)
+        val status=if(complete(old)) "WAITING" else "REVIEW"
         writableDatabase.execSQL("UPDATE orders SET data=?,status=?,updated=? WHERE id=?",arrayOf(Vault.seal(old.toString()),status,System.currentTimeMillis(),id))
     }
     fun review(id:String,approve:Boolean,target:String) {
         val db=writableDatabase;db.beginTransaction()
         try {
-            val all=orders(limit=5000).objects()
-            val proposal=all.first { it.getString("id")==id && it.getString("status")=="CHANGE_REVIEW" }
+            val proposal=order(id) ?: error("Proposal not found")
+            require(proposal.getString("status")=="CHANGE_REVIEW")
             val now=System.currentTimeMillis()
             if(approve) {
-                val old=all.first { it.getString("id")==target && it.getString("group")==proposal.getString("group") && it.getString("status") in listOf("WAITING","REVIEW") }
+                val old=order(target) ?: error("Order not found")
+                require(old.getString("group")==proposal.getString("group") && old.getString("status") in listOf("WAITING","REVIEW"))
                 val cancel=proposal.getString("action")=="CANCEL"
                 if(!cancel) for(k in listOf("product","price","date","time","place","ribbon","notes")) if(!proposal.isNull(k) && proposal.optString(k).isNotBlank()) old.put(k,proposal.get(k))
-                val complete=listOf("product","price","date","time","place","ribbon").all { !old.isNull(it) && old.optString(it).isNotBlank() }
+                val originals=((old.optJSONArray("originals") ?: JSONArray()).objects()+(proposal.optJSONArray("originals") ?: JSONArray()).objects()).distinctBy { it.getString("id") }.sortedBy { it.getLong("time") }
+                old.put("originals",JSONArray(originals))
+                old.put("message_ids",JSONArray(originals.map { it.getString("id") }))
+                normalizeFields(old)
+                val complete=complete(old)
                 db.execSQL("UPDATE orders SET data=?,status=?,updated=? WHERE id=?",arrayOf(Vault.seal(old.toString()),if(cancel) "CANCELLED" else if(complete) "WAITING" else "REVIEW",now,target))
             }
             db.execSQL("UPDATE orders SET status=?,updated=? WHERE id=?",arrayOf(if(approve) "APPLIED" else "REJECTED",now,id))
@@ -175,7 +254,7 @@ class Store private constructor(c:Context):SQLiteOpenHelper(c,"flower.db",null,1
     }
     fun purge(days:Int) { writableDatabase.delete("messages","pinned=0 AND state='NOT_ORDER' AND ts<?",arrayOf((System.currentTimeMillis()-days*86400000L).toString())) }
     fun usage(input:Int,output:Int) {
-        val day=java.time.LocalDate.now().toString()
+        val day=java.time.LocalDate.now(java.time.ZoneId.of("Asia/Seoul")).toString()
         val db=writableDatabase;db.beginTransaction()
         try {db.execSQL("INSERT OR IGNORE INTO usage VALUES(?,0,0,0)",arrayOf(day));db.execSQL("UPDATE usage SET input=input+?,output=output+?,calls=calls+1 WHERE day=?",arrayOf(input,output,day));db.setTransactionSuccessful()} finally {db.endTransaction()}
     }
