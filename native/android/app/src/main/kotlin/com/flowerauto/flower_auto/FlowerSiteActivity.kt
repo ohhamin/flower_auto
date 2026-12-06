@@ -36,17 +36,23 @@ class FlowerSiteActivity:Activity() {
     private lateinit var main:WebView
     private var popup:WebView?=null
     private var order:JSONObject?=null
+    private var autoFilled=false
+    private var filling=false
+    private val fillScript by lazy { assets.open("flower_autofill.js").bufferedReader().use { it.readText() } }
     private fun allowed(u:Uri):Boolean {
         return u.scheme.equals("https",true) && (u.host.equals(HOST,true) || u.host.equals("꽃팡.net",true)) && (u.port==-1 || u.port==443) && u.userInfo==null
     }
     private fun toast(s:String)=Toast.makeText(this,s,Toast.LENGTH_SHORT).show()
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
+        actionBar?.hide()
+        autoFilled=savedInstanceState?.getBoolean("autoFilled",false) ?: false
         order=try { Store.get(this).order(intent.getStringExtra("orderId").orEmpty()) } catch(_:Exception) { null }
         val column=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
         val bar=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL }
         fun button(text:String,action:()->Unit) { bar.addView(Button(this).apply { this.text=text;setAllCaps(false);setOnClickListener { action() } }) }
         button("닫기"){ if(popup!=null) closePopup() else finish() }
+        button("자동 입력"){ fillCurrent(true) }
         button("본부발주"){ closePopup();main.loadUrl(ORDER) }
         button("주문정보"){ showOrderFields() }
         button("폼 구조"){ copyFormStructure() }
@@ -55,6 +61,11 @@ class FlowerSiteActivity:Activity() {
         area=FrameLayout(this)
         column.addView(area,LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,0,1f))
         setContentView(column)
+        column.setOnApplyWindowInsetsListener { v,insets ->
+            v.setPadding(insets.systemWindowInsetLeft,insets.systemWindowInsetTop,insets.systemWindowInsetRight,insets.systemWindowInsetBottom)
+            insets.consumeSystemWindowInsets()
+        }
+        column.requestApplyInsets()
         CookieManager.getInstance().setAcceptCookie(true)
         main=createWeb(false)
         area.addView(main,FrameLayout.LayoutParams(-1,-1))
@@ -90,6 +101,9 @@ class FlowerSiteActivity:Activity() {
             }
             override fun onPageFinished(view:WebView,url:String) {
                 CookieManager.getInstance().flush()
+                if(view===main && !autoFilled && allowed(Uri.parse(url))) {
+                    view.postDelayed({ if(!isFinishing && !isDestroyed && view.url==url && popup==null && !autoFilled) fillCurrent(false) },800)
+                }
             }
             override fun onReceivedSslError(view:WebView,handler:SslErrorHandler,error:SslError) {
                 handler.cancel()
@@ -139,13 +153,45 @@ class FlowerSiteActivity:Activity() {
             .setItems(rows.map { it.value+" : "+o.optString(it.key) }.toTypedArray()) { _,i -> copy(o.optString(rows[i].key)) }
             .setNegativeButton("닫기",null).show()
     }
+    private fun fillCurrent(explicit:Boolean) {
+        val o=order ?: run { if(explicit) toast("주문정보가 없습니다.");return }
+        val w=popup ?: main
+        val url=w.url.orEmpty()
+        val u=Uri.parse(url)
+        if(!allowed(u) || filling) return
+        // Do not expose credentials, original messages, sales amounts or other orders.
+        val keys=listOf("productDetail","quantity","originalAmount","photoRequest","recipient","mobile","telephone","date","deliveryMode","time","addressDetail","messageType","ribbon","ribbonSender1","ribbonSender2","ribbonSender3","ribbonSender4","ribbonSender5","notes","place")
+        val data=JSONObject()
+        keys.forEach { key -> if(!o.isNull(key) && o.optString(key).isNotBlank()) data.put(key,o.optString(key)) }
+        val js=try { "("+fillScript+")(JSON.parse("+JSONObject.quote(data.toString())+"),"+explicit+")" } catch(_:Exception) { if(explicit) toast("자동 입력 모듈을 읽지 못했습니다.");return }
+        filling=true
+        w.evaluateJavascript(js) { raw ->
+            filling=false
+            if(isDestroyed || isFinishing || w.url!=url) return@evaluateJavascript
+            val report=try { JSONObject(raw ?: "{}") } catch(_:Exception) { JSONObject() }
+            val screen=report.optString("screen")
+            if(screen!="order" && screen!="address") {
+                if(explicit) toast("본부발주 또는 배송지 검색 화면에서 실행해주세요.")
+                return@evaluateJavascript
+            }
+            if(screen=="order" && w===main && report.optInt("filled",0)>0) autoFilled=true
+            val done=report.optJSONArray("done") ?: org.json.JSONArray()
+            val skipped=report.optJSONArray("skipped") ?: org.json.JSONArray()
+            fun list(a:org.json.JSONArray)=(0 until a.length()).map { a.getString(it) }.joinToString(", ")
+            if(explicit) AlertDialog.Builder(this)
+                .setTitle("자동 입력 결과")
+                .setMessage("입력 완료: "+done.length()+"개\n"+list(done)+"\n\n직접 확인: "+list(skipped)+"\n\n상품과 배송지를 선택하고 결제액을 확인해주세요. 자동 발주는 하지 않습니다.")
+                .setPositiveButton("확인",null).show()
+            else if(done.length()>0) toast("자동 입력 "+done.length()+"개 · 나머지는 직접 확인")
+        }
+    }
     private fun copyFormStructure() {
         val w=popup ?: main
         val u=Uri.parse(w.url.orEmpty())
-        val form=allowed(u) && ((u.path=="/index.php" && u.getQueryParameter("mid")=="order1") || (u.path=="/skins/getModalForm.php" && u.getQueryParameter("mid")=="AddressSearch"))
+        val form=allowed(u)
         if(!form) { toast("본부발주 또는 배송지 검색 화면에서 실행하세요.");return }
-        // No values, cookies, form actions, hidden fields, password inputs, or customer content.
-        val script="""(()=>Array.from(document.querySelectorAll('input,select,textarea,button')).filter(e=>!['hidden','password'].includes((e.type||'').toLowerCase())).map(e=>({tag:e.tagName,type:e.type||'',id:e.id||'',name:e.name||''})).slice(0,250))()"""
+        // Only inspect a recognized order or address screen, never login or account screens.
+        val script="""(()=>{const text=(document.body?.innerText||'').replace(/\s/g,'');if(!((text.includes('배송지')&&text.includes('경조사어')&&text.includes('발주하기'))||(text.includes('도로명주소')&&text.includes('지번주소')&&text.includes('검색'))))return null;return Array.from(document.querySelectorAll('input,select,textarea,button')).filter(e=>!['hidden','password'].includes((e.type||'').toLowerCase())).map(e=>({tag:e.tagName,type:e.type||'',id:e.id||'',name:e.name||'',label:Array.from(e.labels||[]).map(x=>(x.innerText||'').trim()).join(' ').slice(0,80)})).slice(0,250)})()"""
         w.evaluateJavascript(script) { result ->
             if(result==null || result=="null") toast("폼 정보를 읽지 못했습니다.") else copy(result)
         }
@@ -156,7 +202,7 @@ class FlowerSiteActivity:Activity() {
         if(p!=null) { if(p.canGoBack()) p.goBack() else closePopup() }
         else if(main.canGoBack()) main.goBack() else finish()
     }
-    override fun onSaveInstanceState(outState:Bundle) { main.saveState(outState);super.onSaveInstanceState(outState) }
+    override fun onSaveInstanceState(outState:Bundle) { outState.putBoolean("autoFilled",autoFilled);main.saveState(outState);super.onSaveInstanceState(outState) }
     override fun onPause() { CookieManager.getInstance().flush();super.onPause() }
     override fun onDestroy() {
         closePopup()
