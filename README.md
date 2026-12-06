@@ -144,3 +144,13 @@ test/widget_test.dart          기본 표시 로직 테스트
 ## 15. v0.3.1 빌드 오류 수정
 - Actions #3: Flutter 분석/테스트 성공 후 compileDebugKotlin 실패. Store.kt의 문자열·정수·Long이 혼합된 SQLite execSQL 바인딩 배열에서 Kotlin reified intersection type 추론 오류 5건 발생.
 - 모든 execSQL 바인딩 배열에 명시적 arrayOf<Any?> 타입 지정. rawQuery의 String 배열은 유지. 스키마 및 데이터 변경 없음.
+
+## 16. v0.4.0 주문자 및 매출 통계 / 고정 서명
+- 보내는 사람(orderer)은 실제 화환 발송 명의 또는 업체명. 메시지 발신자(sender)와 별도. AI가 원문에서 추출하고 주문 수정에서 입력 가능. 누락 시 확인필요; 기존 주문은 수정에서 보완. 이름의 공백을 정규화해 동일 문자열끼리 통계 집계하며 동명이인 구분/별칭 통합은 미지원.
+- 주문대기 카드의 매출 확정으로 실제 수령액과 입금일(한국시간 기준)을 입력하면 PAID 상태. 홈페이지 주문 전송이나 실제 결제/환불을 수행하지 않음. 잘못 등록했으면 확정 취소 후 수정. PAID 주문의 변경·취소 처리는 확정 취소 후 기존 변경 검토를 사용. 취소 주문/변경 제안은 매출 및 주문자 통계에서 제외.
+- 오늘/이번 달/누적 확정 매출, 최근 7일 일별·12개월 월별 매출, 미확정 주문금액, 주문자별 전체 유효 주문 및 확정 매출 순위. 실제 순이익은 원가·비용 정보가 없어 계산하지 않음. 기존 주문은 소급하여 매출로 확정하지 않음. 매출 정보는 기존 암호화 주문 JSON에 저장, DB 스키마 변경 없음. 집계는 전체 주문에서 계산하고 주문 수/최종 갱신 시각 기준 캐시. 이전 버전의 주문자는 직접 보완 필요.
+- 고정 서명: 개인 PC의 JDK keytool로 `keytool -genkeypair -v -keystore flower-release.jks -storetype JKS -keyalg RSA -keysize 2048 -validity 10000 -alias flowerauto` 실행. 키 파일과 암호는 개인 보안 백업에 저장하고 GitHub에 직접 커밋하지 말 것.
+- Base64 변환: macOS/Linux `base64 < flower-release.jks | tr -d '\n'` 또는 PowerShell `[Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path 'flower-release.jks')))`.
+- GitHub Settings > Secrets and variables > Actions > New repository secret에서 FLOWER_KEYSTORE_BASE64(파일 Base64), FLOWER_STORE_PASSWORD, FLOWER_KEY_ALIAS(flowerauto), FLOWER_KEY_PASSWORD 등록. 네 개 모두 입력해야 release 빌드, 전부 없으면 debug만 빌드. 일부 누락 시 실패.
+- Actions > FlowerAuto Android > Run workflow 실행. 성공한 FlowerAuto-release 아티팩트의 app-release.apk를 사용. `adb install -r app-release.apk`. 동일 패키지/동일 서명 키/호환 버전이면 기존 데이터 유지. 기존 debug 서명과 release 키가 다르면 업데이트 불가능하므로 최초 전환 전 데이터 손실에 주의(앱 삭제 시 DB 및 Keystore 삭제; 현재 백업 미지원). 이후 키 변경 금지. 로컬 release 빌드는 FLOWER_KEYSTORE_PATH(절대경로), FLOWER_STORE_PASSWORD, FLOWER_KEY_ALIAS, FLOWER_KEY_PASSWORD 환경변수 지정 후 bootstrap 및 flutter build apk --release.
+- GitHub Secrets 값은 외부에서 확인/등록하지 않았음. 서명된 APK 생성은 사용자 등록 후 검증 필요.

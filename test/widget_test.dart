@@ -7,6 +7,8 @@ void main() {
   });
   test('상태 및 발신 채널 표시', () {
     expect(status('WAITING'),'주문대기');
+    expect(status('PAID'),'매출확정');
+    expect(fields['orderer'],'보내는 사람');
     expect(status('CHANGE_REVIEW'),'변경·취소 확인');
     expect(source('KAKAO'),'카카오톡');
   });

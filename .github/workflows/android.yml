@@ -23,6 +23,48 @@ jobs:
       - run: flutter analyze --no-fatal-infos
       - run: flutter test
       - run: flutter build apk --debug
+      - name: Configure fixed signing key
+        id: signing
+        shell: bash
+        env:
+          KEY_B64: ${{ secrets.FLOWER_KEYSTORE_BASE64 }}
+          STORE_PW: ${{ secrets.FLOWER_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.FLOWER_KEY_ALIAS }}
+          KEY_PW: ${{ secrets.FLOWER_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$KEY_B64$STORE_PW$KEY_ALIAS$KEY_PW" ]]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Fixed signing secrets not set; only debug APK will be uploaded."
+            exit 0
+          fi
+          if [[ -z "$KEY_B64" || -z "$STORE_PW" || -z "$KEY_ALIAS" || -z "$KEY_PW" ]]; then
+            echo "::error::All four FLOWER signing secrets are required."
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$KEY_B64" | base64 --decode > "$RUNNER_TEMP/flower-release.jks"
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+      - name: Build fixed-key release APK
+        if: steps.signing.outputs.ready == 'true'
+        env:
+          FLOWER_KEYSTORE_PATH: ${{ runner.temp }}/flower-release.jks
+          FLOWER_STORE_PASSWORD: ${{ secrets.FLOWER_STORE_PASSWORD }}
+          FLOWER_KEY_ALIAS: ${{ secrets.FLOWER_KEY_ALIAS }}
+          FLOWER_KEY_PASSWORD: ${{ secrets.FLOWER_KEY_PASSWORD }}
+        run: |
+          flutter build apk --release
+          signer="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)"
+          "$signer" verify --print-certs build/app/outputs/flutter-apk/app-release.apk
+      - uses: actions/upload-artifact@v4
+        if: steps.signing.outputs.ready == 'true'
+        with:
+          name: FlowerAuto-release
+          path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+      - name: Clean up signing material
+        if: always()
+        run: rm -f "$RUNNER_TEMP/flower-release.jks"
       - uses: actions/upload-artifact@v4
         with:
           name: FlowerAuto-debug

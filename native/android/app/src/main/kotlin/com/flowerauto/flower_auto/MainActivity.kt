@@ -49,6 +49,7 @@ class MainActivity:FlutterActivity() {
                         }
                         "retry"->{store.resetFailures();Schedule.queue(this,true);null}
                         "edit"->{store.edit(args.getString("id"),args.getJSONObject("fields"));null}
+                        "payment"->{store.payment(args.getString("id"),args.getBoolean("confirm"),args.optLong("amount"),args.optString("date"));null}
                         "review"->{store.review(args.getString("id"),args.getBoolean("approve"),args.optString("target"));null}
                         "usage"->store.usageList().toString()
                         else->throw IllegalArgumentException("Unknown operation")

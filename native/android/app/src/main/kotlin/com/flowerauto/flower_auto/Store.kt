@@ -191,14 +191,81 @@ class Store private constructor(c:Context):SQLiteOpenHelper(c,"flower.db",null,2
         return obj(
             "todayReceived" to todayMessages(),"todayDone" to todayMessages("state IN ('ORDER','NOT_ORDER')"),
             "todayKakao" to todayMessages("source='KAKAO'"),"todaySms" to todayMessages("source='SMS'"),"todayManual" to todayMessages("source='MANUAL'"),
-            "todayOrders" to number("SELECT COUNT(*) FROM orders WHERE created>=? AND created<? AND status IN ('WAITING','REVIEW','CANCELLED')",arrayOf(lo,hi)),
+            "todayOrders" to number("SELECT COUNT(*) FROM orders WHERE created>=? AND created<? AND status IN ('WAITING','REVIEW','PAID','CANCELLED')",arrayOf(lo,hi)),
             "waiting" to orderStatus("WAITING"),"review" to orderStatus("REVIEW"),"changeReview" to orderStatus("CHANGE_REVIEW"),
             "pending" to number("SELECT COUNT(*) FROM messages WHERE state='PENDING'"),"failed" to number("SELECT COUNT(*) FROM messages WHERE state='FAILED'"),
             "lastReceived" to number("SELECT COALESCE(MAX(ts),0) FROM messages"),
             "input" to number("SELECT input FROM usage WHERE day=?",arrayOf(today.toString())),
             "output" to number("SELECT output FROM usage WHERE day=?",arrayOf(today.toString())),
             "calls" to number("SELECT calls FROM usage WHERE day=?",arrayOf(today.toString())),
-            "days" to days)
+            "days" to days,"sales" to sales(today))
+    }
+    // Sales are user-confirmed receipts, not AI-estimated profit.
+    private var salesCache:JSONObject?=null
+    private var salesCacheKey=""
+    @Synchronized private fun sales(today:java.time.LocalDate):JSONObject {
+        val db=readableDatabase
+        val key=db.rawQuery("SELECT COUNT(*),COALESCE(MAX(updated),0) FROM orders",null).use {
+            it.moveToFirst();today.toString()+"|"+it.getLong(0)+"|"+it.getLong(1)
+        }
+        if(key==salesCacheKey) salesCache?.let { return it }
+        data class Customer(var orders:Int=0,var paid:Int=0,var amount:Long=0)
+        val customers=linkedMapOf<String,Customer>()
+        val daily=linkedMapOf<String,Long>()
+        val monthly=linkedMapOf<String,Long>()
+        var total=0L;var planned=0L;var paidCount=0
+        db.rawQuery("SELECT data,status FROM orders WHERE status IN ('WAITING','REVIEW','PAID')",null).use { c ->
+            while(c.moveToNext()) {
+                val o=JSONObject(Vault.open(c.getString(0)))
+                val name=if(o.isNull("orderer")) "보내는 사람 미확인" else o.optString("orderer").trim().replace(Regex("\\s+")," ").ifBlank { "보내는 사람 미확인" }
+                val customer=customers.getOrPut(name){ Customer() }
+                customer.orders++
+                val st=c.getString(1)
+                if(st!="PAID") { planned+=o.optLong("price",0).coerceAtLeast(0);continue }
+                val amount=o.optLong("paidAmount",0).coerceAtLeast(0)
+                val day=o.optString("paidDate")
+                val date=try { java.time.LocalDate.parse(day) } catch(_:Exception) { continue }
+                val month=java.time.YearMonth.from(date).toString()
+                daily[day]=(daily[day]?:0L)+amount
+                monthly[month]=(monthly[month]?:0L)+amount
+                total+=amount;paidCount++;customer.paid++;customer.amount+=amount
+            }
+        }
+        val dailyRows=JSONArray()
+        for(i in 6 downTo 0) {
+            val d=today.minusDays(i.toLong())
+            dailyRows.put(obj("label" to (d.monthValue.toString()+"/"+d.dayOfMonth),"date" to d.toString(),"amount" to (daily[d.toString()]?:0L)))
+        }
+        val monthlyRows=JSONArray()
+        val current=java.time.YearMonth.from(today)
+        for(i in 11 downTo 0) {
+            val m=current.minusMonths(i.toLong())
+            monthlyRows.put(obj("label" to m.toString(),"amount" to (monthly[m.toString()]?:0L)))
+        }
+        val ranked=JSONArray(customers.entries.sortedWith(compareByDescending<Map.Entry<String,Customer>>{it.value.amount}.thenByDescending{it.value.orders}.thenBy{it.key}).map {
+            obj("name" to it.key,"orders" to it.value.orders,"paid" to it.value.paid,"amount" to it.value.amount)
+        })
+        return obj("today" to (daily[today.toString()]?:0L),"month" to (monthly[current.toString()]?:0L),"total" to total,"planned" to planned,"paidCount" to paidCount,"daily" to dailyRows,"monthly" to monthlyRows,"customers" to ranked).also {
+            salesCacheKey=key;salesCache=it
+        }
+    }
+    fun payment(id:String,confirm:Boolean,amount:Long=0,date:String="") {
+        val db=writableDatabase;db.beginTransaction()
+        try {
+            val o=order(id) ?: error("Order not found")
+            val status=o.getString("status")
+            if(confirm) {
+                require(status=="WAITING" && complete(o) && amount>=0)
+                val d=java.time.LocalDate.parse(date)
+                require(!d.isAfter(java.time.LocalDate.now(java.time.ZoneId.of("Asia/Seoul"))))
+                o.put("paidAmount",amount);o.put("paidDate",d.toString())
+            } else {
+                require(status=="PAID")
+                o.remove("paidAmount");o.remove("paidDate")
+            }
+            db.execSQL("UPDATE orders SET data=?,status=?,updated=? WHERE id=?",arrayOf<Any?>(Vault.seal(o.toString()),if(confirm) "PAID" else "WAITING",System.currentTimeMillis(),id))
+            db.setTransactionSuccessful()
+        } finally {db.endTransaction()}
     }
     fun commit(group:String,pending:List<JSONObject>,items:JSONArray,context:List<JSONObject> = emptyList()) {
         val db=writableDatabase;db.beginTransaction()
@@ -223,7 +290,7 @@ class Store private constructor(c:Context):SQLiteOpenHelper(c,"flower.db",null,2
                 val originals=(ids.distinct().map { byId.getValue(it) }+contextIds.map { contextById.getValue(it) }).sortedBy { it.getLong("time") }
                 val fields=item.optJSONObject("fields") ?: JSONObject()
                 val data=obj("action" to action,"target" to item.optString("target",""),"sender" to pending.first().getString("sender"),"source" to pending.first().getString("source"),"message_ids" to JSONArray(ids),"reason" to item.optString("reason"),"originals" to JSONArray(originals))
-                for(k in listOf("product","price","date","time","place","ribbon","notes")) data.put(k,fields.opt(k) ?: JSONObject.NULL)
+                for(k in listOf("orderer","product","price","date","time","place","ribbon","notes")) data.put(k,fields.opt(k) ?: JSONObject.NULL)
                 normalizeFields(data)
                 val complete=complete(data)
                 val status=if(action=="ORDER" && complete) "WAITING" else if(action=="CHANGE" || action=="CANCEL") "CHANGE_REVIEW" else "REVIEW"
@@ -241,7 +308,7 @@ class Store private constructor(c:Context):SQLiteOpenHelper(c,"flower.db",null,2
         } finally { db.endTransaction() }
     }
     private fun normalizeFields(o:JSONObject) {
-        for(k in listOf("product","place","ribbon","notes")) if(!o.isNull(k) && (o.opt(k) !is String || o.optString(k).isBlank())) o.put(k,JSONObject.NULL)
+        for(k in listOf("orderer","product","place","ribbon","notes")) if(!o.isNull(k) && (o.opt(k) !is String || o.optString(k).isBlank())) o.put(k,JSONObject.NULL)
         if(!o.isNull("price")) {
             val raw=o.opt("price").toString()
             val price=raw.toLongOrNull()
@@ -253,7 +320,7 @@ class Store private constructor(c:Context):SQLiteOpenHelper(c,"flower.db",null,2
             java.time.LocalTime.parse(o.getString("time"))
         } catch(_:Exception) { o.put("time",JSONObject.NULL) }
     }
-    private fun complete(o:JSONObject)=listOf("product","price","date","time","place","ribbon").all { !o.isNull(it) && o.optString(it).isNotBlank() }
+    private fun complete(o:JSONObject)=listOf("orderer","product","price","date","time","place","ribbon").all { !o.isNull(it) && o.optString(it).isNotBlank() }
     fun order(id:String):JSONObject? {
         readableDatabase.rawQuery("SELECT id,grp,data,status,created,updated FROM orders WHERE id=?",arrayOf(id)).use { c ->
             if(!c.moveToFirst()) return null
@@ -263,7 +330,7 @@ class Store private constructor(c:Context):SQLiteOpenHelper(c,"flower.db",null,2
     fun edit(id:String,fields:JSONObject) {
         val old=order(id) ?: error("Order not found")
         require(old.getString("status") in listOf("WAITING","REVIEW"))
-        for(k in listOf("product","price","date","time","place","ribbon","notes")) if(fields.has(k)) old.put(k,fields.get(k))
+        for(k in listOf("orderer","product","price","date","time","place","ribbon","notes")) if(fields.has(k)) old.put(k,fields.get(k))
         normalizeFields(old)
         val status=if(complete(old)) "WAITING" else "REVIEW"
         writableDatabase.execSQL("UPDATE orders SET data=?,status=?,updated=? WHERE id=?",arrayOf<Any?>(Vault.seal(old.toString()),status,System.currentTimeMillis(),id))
@@ -278,7 +345,7 @@ class Store private constructor(c:Context):SQLiteOpenHelper(c,"flower.db",null,2
                 val old=order(target) ?: error("Order not found")
                 require(old.getString("group")==proposal.getString("group") && old.getString("status") in listOf("WAITING","REVIEW"))
                 val cancel=proposal.getString("action")=="CANCEL"
-                if(!cancel) for(k in listOf("product","price","date","time","place","ribbon","notes")) if(!proposal.isNull(k) && proposal.optString(k).isNotBlank()) old.put(k,proposal.get(k))
+                if(!cancel) for(k in listOf("orderer","product","price","date","time","place","ribbon","notes")) if(!proposal.isNull(k) && proposal.optString(k).isNotBlank()) old.put(k,proposal.get(k))
                 val originals=((old.optJSONArray("originals") ?: JSONArray()).objects()+(proposal.optJSONArray("originals") ?: JSONArray()).objects()).distinctBy { it.getString("id") }.sortedBy { it.getLong("time") }
                 old.put("originals",JSONArray(originals))
                 old.put("message_ids",JSONArray(originals.map { it.getString("id") }))
