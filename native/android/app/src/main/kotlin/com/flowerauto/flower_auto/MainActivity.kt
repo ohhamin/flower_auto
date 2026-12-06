@@ -35,6 +35,9 @@ class MainActivity:FlutterActivity() {
                             put("captureError",getSharedPreferences("flower_health",Context.MODE_PRIVATE).getLong("captureError",0))
                         }.toString()
                         "saveSettings"->{ cfg.save(args);if(args.has("model") || (args.has("key") && args.optString("key").isNotBlank())) store.resetFailures();Schedule.queue(this,true);null }
+                        "saveSite"->{ cfg.secrets.saveSite(args);null }
+                        "clearSite"->{ cfg.secrets.clearSite();null }
+                        "testApi"->ApiConnectionTest.run(applicationContext).toString()
                         "manual"->{
                             val body=args.getString("text").trim();require(body.isNotEmpty())
                             val sender=args.optString("sender").trim().ifEmpty { "수동 입력" }

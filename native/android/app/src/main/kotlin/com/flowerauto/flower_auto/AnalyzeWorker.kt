@@ -20,7 +20,9 @@ JSON 객체만 반환: {"groups":[{"group":"입력 group","items":[{"action":"OR
         val payload=obj("model" to cfg.model,"response_format" to obj("type" to "json_object"),"messages" to JSONArray(listOf(obj("role" to "system","content" to instruction),obj("role" to "user","content" to obj("timezone" to "Asia/Seoul","groups" to groups).toString()))))
         val c=URL("https://api.openai.com/v1/chat/completions").openConnection() as HttpsURLConnection
         c.requestMethod="POST";c.connectTimeout=20000;c.readTimeout=90000;c.doOutput=true;c.instanceFollowRedirects=false
-        c.setRequestProperty("Authorization","Bearer "+cfg.key)
+        val apiKey=cfg.secrets.apiKey()
+        require(apiKey.isNotBlank()) { "API key missing" }
+        c.setRequestProperty("Authorization","Bearer "+apiKey)
         c.setRequestProperty("Content-Type","application/json; charset=utf-8")
         try {
             c.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
@@ -31,6 +33,39 @@ JSON 객체만 반환: {"groups":[{"group":"입력 group","items":[{"action":"OR
             require(choice.optString("finish_reason")=="stop") { "Incomplete AI output" }
             return obj("result" to JSONObject(choice.getJSONObject("message").getString("content")),"usage" to response.optJSONObject("usage"))
         } finally { c.disconnect() }
+    }
+}
+object ApiConnectionTest {
+    // The exact same endpoint, model and stored key as the real analyzer.
+    // No user data, no order writes. A small real request may incur charges.
+    fun run(c:Context):JSONObject {
+        val cfg=Config(c)
+        if(!cfg.secrets.hasApiKey()) return obj("ok" to false,"message" to "API 키를 먼저 저장하세요.")
+        val sample=obj("group" to "flower-test","pending" to JSONArray(listOf(
+            obj("id" to "flower-test-1","text" to "테스트용 근조화환 하나 8만원, 2030년 1월 1일 14시 가상장례식장, 리본 없음","time" to "2029-12-31T12:00:00+09:00")
+        )),"context" to JSONArray(),"orders" to JSONArray())
+        return try {
+            val res=OpenAiAnalyzer().analyze(JSONArray(listOf(sample)),cfg)
+            val usage=res.optJSONObject("usage")
+            if(usage!=null) Store.get(c).usage(usage.optInt("prompt_tokens"),usage.optInt("completion_tokens"))
+            val groups=res.getJSONObject("result").getJSONArray("groups").objects()
+            val items=groups.single().getJSONArray("items").objects()
+            require(groups.single().getString("group")=="flower-test" && items.any { item ->
+                val ids=item.getJSONArray("message_ids")
+                item.optString("action")=="ORDER" && (0 until ids.length()).any { ids.getString(it)=="flower-test-1" }
+            })
+            obj("ok" to true,"message" to "API 연결 및 주문 분석 테스트 성공","model" to cfg.model,"input" to (usage?.optInt("prompt_tokens") ?: 0),"output" to (usage?.optInt("completion_tokens") ?: 0))
+        } catch(e:Exception) {
+            val msg=when(e.message) {
+                "HTTP 401" -> "API 키가 유효하지 않습니다 (401)."
+                "HTTP 403" -> "API 또는 모델 사용 권한이 없습니다 (403)."
+                "HTTP 404" -> "모델 ID 또는 API 경로를 확인하세요 (404)."
+                "HTTP 429" -> "API 사용 한도, 결제 또는 호출 제한을 확인하세요 (429)."
+                "HTTP 400" -> "모델과 요청 형식의 호환성을 확인하세요 (400)."
+                else -> "연결 또는 분석 결과 검증 실패. 네트워크와 모델 설정을 확인하세요."
+            }
+            obj("ok" to false,"message" to msg)
+        }
     }
 }
 class AnalyzeWorker(c:Context,p:WorkerParameters):Worker(c,p) {

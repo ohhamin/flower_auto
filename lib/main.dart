@@ -59,7 +59,7 @@ class Home extends StatefulWidget {
 }
 class _HomeState extends State<Home> with WidgetsBindingObserver {
   int tab=0,orderLimit=500;
-  bool loading=false,initial=true;
+  bool loading=false,initial=true,testingApi=false;
   List<Json> orders=[],usage=[];
   Json dashboard={};
   Json settings={};
@@ -245,14 +245,60 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       }))),
     ]);
   }
+  Future<void> confirmDelete(String title,String detail,String method,[Json args=const {}]) async {
+    final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+      title:Text(title),content:Text(detail),actions:[
+        TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('취소')),
+        FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('삭제')),
+      ]));
+    if(yes==true)await act(method,args);
+  }
+  Future<void> testApi() async {
+    if(testingApi)return;
+    setState(()=>testingApi=true);
+    try{
+      final r=await Native.call('testApi') as Json;
+      if(!mounted)return;
+      await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(
+        title:Text(r['ok']==true?'연결 성공':'연결 실패'),
+        content:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
+          Text(value(r,'message')),
+          if(r['ok']==true)...[
+            const SizedBox(height:12),Text('모델: ${value(r,'model')}'),
+            Text('입력 ${r['input']} · 출력 ${r['output']} 토큰'),
+            const SizedBox(height:8),const Text('가상 주문만 사용했습니다. 실제 주문은 등록하지 않았습니다.'),
+          ],
+        ]),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('확인'))],
+      ));
+    }catch(_){toast('연결 테스트에 실패했습니다.');}
+    finally{if(mounted){setState(()=>testingApi=false);refresh();}}
+  }
+  Future<void> configureSite() async {
+    final id=TextEditingController(),pw=TextEditingController();
+    final form=GlobalKey<FormState>();
+    final saved=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+      title:const Text('꽃 주문 사이트 계정'),
+      content:SingleChildScrollView(child:Form(key:form,child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
+        const Text('휴대폰의 암호화 저장소에만 보관합니다. 기존 값은 보안상 표시하지 않습니다.'),
+        const SizedBox(height:16),
+        TextFormField(controller:id,autocorrect:false,enableSuggestions:false,enableIMEPersonalizedLearning:false,decoration:InputDecoration(labelText:settings['hasSiteId']==true?'아이디 변경 (선택)':'아이디'),validator:(v)=>(v??'').trim().isEmpty&&settings['hasSiteId']!=true?'아이디를 입력하세요.':null),
+        const SizedBox(height:12),
+        TextFormField(controller:pw,obscureText:true,autocorrect:false,enableSuggestions:false,enableIMEPersonalizedLearning:false,decoration:InputDecoration(labelText:settings['hasSitePassword']==true?'비밀번호 변경 (선택)':'비밀번호'),validator:(v)=>(v??'').isEmpty&&settings['hasSitePassword']!=true?'비밀번호를 입력하세요.':null),
+        const SizedBox(height:12),const Text('빈칸은 기존 값을 유지합니다. 실제 로그인 연동은 사이트가 정해진 후 적용됩니다.',style:TextStyle(fontSize:14)),
+      ]))),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('취소')),FilledButton(onPressed:(){if(form.currentState?.validate()==true)Navigator.pop(ctx,true);},child:const Text('암호화 저장'))],
+    ));
+    final args={'siteId':id.text,'sitePassword':pw.text};id.clear();pw.clear();id.dispose();pw.dispose();
+    if(saved==true && await act('saveSite',args))toast('꽃 주문 사이트 계정을 저장했습니다.');
+  }
   Future<void> configureKey() async {
     final key=TextEditingController(),model=TextEditingController(text:value(settings,'model'));
     final ok=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('OpenAI API 설정'),content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
       const Text('앱 전용 프로젝트 키를 사용하세요. 키는 Android Keystore로 암호화됩니다. 모바일 직접 호출은 탈취 위험이 있습니다.'),
-      const SizedBox(height:12),TextField(controller:key,obscureText:true,autocorrect:false,enableSuggestions:false,decoration:InputDecoration(labelText:settings['hasKey']==true?'새 API 키 (빈값이면 유지)':'API 키')),
+      const SizedBox(height:12),TextField(controller:key,obscureText:true,autocorrect:false,enableSuggestions:false,enableIMEPersonalizedLearning:false,decoration:InputDecoration(labelText:settings['hasKey']==true?'새 API 키 (빈값이면 유지)':'API 키')),
       const SizedBox(height:12),TextField(controller:model,decoration:const InputDecoration(labelText:'API 모델 ID')),
     ])),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('취소')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('저장'))]));
-    final args={'key':key.text,'model':model.text};key.dispose();model.dispose();if(ok==true)await act('saveSettings',args);
+    final args={'key':key.text,'model':model.text};key.clear();key.dispose();model.dispose();if(ok==true && await act('saveSettings',args))toast('OpenAI 설정을 저장했습니다.');
   }
   Future<void> numberSetting(String key,String label,int min,int max) async {
     final c=TextEditingController(text:value(settings,key));
@@ -270,12 +316,19 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     const SizedBox(height:12),Text('AI 분석',style:Theme.of(context).textTheme.titleLarge),
     Card(child:Column(children:[
       ListTile(title:const Text('OpenAI API 키 및 모델'),subtitle:Text('${settings['hasKey']==true?'키 등록됨':'키 미등록'} · ${value(settings,'model')}'),trailing:const Icon(Icons.chevron_right),onTap:configureKey),
-      if(settings['hasKey']==true)ListTile(title:const Text('API 키 삭제'),onTap:()=>act('saveSettings',{'clearKey':true,'ai':false})),
+      ListTile(leading:const Icon(Icons.wifi_tethering),title:const Text('API 연결 테스트'),subtitle:const Text('가상 주문으로 실제 모델 호출 · 소량의 API 비용 발생'),trailing:testingApi?const SizedBox(width:22,height:22,child:CircularProgressIndicator(strokeWidth:2)):const Icon(Icons.chevron_right),onTap:settings['hasKey']==true&&!testingApi?testApi:null),
+      if(settings['hasKey']==true)ListTile(title:const Text('API 키 삭제'),onTap:()=>confirmDelete('API 키 삭제','저장된 API 키를 삭제하고 AI 자동 분석을 끕니다. 원본 메시지는 유지합니다.','saveSettings',{'clearKey':true,'ai':false})),
       SwitchListTile(title:const Text('외부 AI 전송 동의'),subtitle:const Text('선택한 메시지 원문과 관련 대화가 OpenAI API로 전송됩니다. 권한이 있는 업무 데이터만 사용하세요.'),value:settings['consent']==true,onChanged:(b)=>act('saveSettings',{'consent':b,if(!b)'ai':false})),
       SwitchListTile(title:const Text('AI 자동 분석'),value:settings['ai']==true,onChanged:(b){if(b&&(settings['consent']!=true||settings['hasKey']!=true)){toast('API 키 등록 및 외부 전송 동의가 필요합니다.');return;}act('saveSettings',{'ai':b});}),
       SwitchListTile(title:const Text('로컬 필터링'),subtitle:const Text('기본 OFF · 단독 인증번호 형식의 문자만 제외'),value:settings['local']==true,onChanged:(b)=>act('saveSettings',{'local':b})),
       ListTile(title:const Text('분할 메시지 분석 대기'),subtitle:Text('${settings['wait']??60}초 (OS 상황에 따라 지연)'),onTap:()=>numberSetting('wait','분석 대기 시간(초)',10,600)),
       ListTile(title:const Text('미처리·실패 메시지 재분석'),trailing:const Icon(Icons.refresh),onTap:()async{if(await act('retry'))toast('분석 작업을 예약했습니다.');}),
+    ])),
+    const SizedBox(height:12),Text('꽃 주문 사이트',style:Theme.of(context).textTheme.titleLarge),
+    Card(child:Column(children:[
+      ListTile(leading:const Icon(Icons.lock_outline),title:const Text('사이트 아이디 / 비밀번호'),subtitle:Text(settings['hasSiteId']==true&&settings['hasSitePassword']==true?'계정 등록됨 · 암호화 저장':'계정 미등록'),trailing:const Icon(Icons.chevron_right),onTap:configureSite),
+      if(settings['hasSiteId']==true||settings['hasSitePassword']==true)ListTile(title:const Text('사이트 계정 삭제'),onTap:()=>confirmDelete('사이트 계정 삭제','휴대폰에 저장된 아이디와 비밀번호를 삭제합니다.','clearSite')),
+      const ListTile(leading:Icon(Icons.info_outline),title:Text('로그인 연동 준비'),subtitle:Text('저장된 정보는 추후 꽃 주문 사이트 로그인 모듈에서 사용합니다. 현재 자동 로그인과 주문 전송은 미연동입니다.')),
     ])),
     const SizedBox(height:12),Text('저장소',style:Theme.of(context).textTheme.titleLarge),
     Card(child:Column(children:[
@@ -287,7 +340,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       if(usage.isEmpty)const ListTile(title:Text('기록된 사용량 없음')),
       for(final u in usage)ListTile(title:Text(value(u,'day')),subtitle:Text('입력 ${u['input']} · 출력 ${u['output']} 토큰'),trailing:Text('${u['calls']}회')),
     ])),
-    const SizedBox(height:16),const Text('FlowerAuto v0.2.0 · 로컬 저장 / 주문 홈페이지 연동 예정',textAlign:TextAlign.center,style:TextStyle(fontSize:14)),
+    const SizedBox(height:16),const Text('FlowerAuto v0.3.0 · 로컬 저장 / 주문 홈페이지 연동 예정',textAlign:TextAlign.center,style:TextStyle(fontSize:14)),
   ]);
   @override Widget build(BuildContext context)=>Scaffold(
     appBar:AppBar(title:Text(['대시보드','주문현황','설정'][tab]),actions:[IconButton(tooltip:'새로고침',onPressed:refresh,icon:const Icon(Icons.refresh))]),

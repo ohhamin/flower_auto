@@ -1,6 +1,6 @@
 # FlowerAuto
 
-안드로이드 전용 꽃 주문 메시지 수집·AI 분류·주문 관리 앱 (v0.2.0 MVP).
+안드로이드 전용 꽃 주문 메시지 수집·AI 분류·주문 관리 앱 (v0.3.0 MVP).
 
 ## 1. 목표와 범위
 - 카카오톡/문자 앱의 신규 알림을 사용자 동의로 수집한다. 실제 채팅 DB나 과거 문자 DB를 직접 읽지 않는다.
@@ -18,7 +18,7 @@
 | UI | Flutter Material 3, 한국어, 시스템 라이트/다크, 17~18sp 본문 |
 | 네이티브 | Kotlin, NotificationListenerService |
 | 저장 | SQLiteOpenHelper, WAL, 앱 전용 내부 저장소 |
-| 암호화 | Android Keystore AES-256/GCM, API 키 및 원문·발신자·주문 JSON 필드 암호화 |
+| 암호화 | Android Keystore AES-256/GCM, API 키·꽃 주문 사이트 계정 및 원문·발신자·주문 JSON 필드 암호화 |
 | 분석 | WorkManager, HTTPS Chat Completions JSON mode |
 | 브리지 | MethodChannel flowerauto/native |
 | 최소 OS | Android 9 이상(API 28), 실제 최신 기기 검증 필요 |
@@ -130,3 +130,13 @@ test/widget_test.dart          기본 표시 로직 테스트
 - 오래된 미처리 메시지 우선, API 요청당 총 50건, 실패 횟수/다음 시도 시각 저장, 수동 재분석으로 실패 초기화. 자동 재시도는 WorkManager 복구 주기에 따라 지연될 수 있음.
 - 응답 ID 누락 및 상충 분류 거부, 이전 문맥 근거 ID 검증, 변경/취소 원문 병합, 날짜/시간/가격 검증 및 주문 ID 직접 조회.
 - 이번 버전도 알림 누락 및 실기기 정확성/5,000건 부하 검증은 별도 필요.
+
+## 14. v0.3.0 설정 및 보안 저장소
+- 설정 > OpenAI API 키 및 모델에서 프로젝트 API 키를 입력/교체한다. 기존 키는 화면에 반환하지 않으며 빈칸은 유지. 삭제하면 자동 분석도 OFF.
+- 설정 > API 연결 테스트: 저장된 실제 키와 모델로 기존 Chat Completions 분석기를 호출하여 가상 꽃 주문의 JSON 분류를 확인한다. 사용자 메시지 전송/실제 주문 생성 없음. 소량의 실제 API 요금이 발생하며 반환된 usage를 기록한다. 400/401/403/404/429 및 네트워크 오류를 안내한다.
+- 설정 > 꽃 주문 사이트 > 사이트 아이디 / 비밀번호에서 계정 저장/교체/삭제. 기존 값은 표시하지 않으며 빈칸은 유지(최초 입력은 둘 다 필요). 서버 또는 GitHub에 저장하지 않는다.
+- Flutter UI는 MethodChannel로 네이티브 LocalSecrets에 저장/삭제를 요청한다. 기존 Android Keystore AES-GCM 및 앱 전용 SharedPreferences 암호문 저장 방식을 재사용한다. flutter_secure_storage 패키지에 별도로 중복 저장하지 않는 이유는 앱 UI가 종료된 상태에서도 Kotlin WorkManager가 키를 읽어야 하기 때문이다. 기존 OpenAI 키와 DB 유지.
+- OpenAiAnalyzer는 실제 요청마다 LocalSecrets.apiKey()로 복호화한 키를 HTTPS Authorization 헤더에만 사용한다. UI의 settings 응답에는 키/아이디/비밀번호 원문이 없으며 등록 여부만 반환한다.
+- LocalSecrets.siteCredentials()는 후속 네이티브 사이트 로그인 어댑터가 읽을 전용 함수다. 실제 사이트 주소/로그인 규격이 아직 없어 네트워크 로그인은 미구현이며 임의 URL로 계정을 전송하지 않는다. 다음 단계에서 지정 HTTPS 사이트와 로그인 흐름을 확인해 연동한다.
+- 이전 Android APK 컴파일 실패 원인: Notification.MessagingStyle.extractMessagingStyleFromNotification은 공개 SDK API가 아님. 공개 Message.getMessagesFromBundleArray(EXTRA_MESSAGES)와 EXTRA_IS_GROUP_CONVERSATION으로 교체.
+- 모바일에서 OpenAI 키를 직접 사용할 때 런타임 탈취 위험은 남는다. 운영용으로는 서버리스 프록시 권장. 테스트용 키는 별도 제한된 프로젝트에 발급하고 GitHub/채팅에 입력하지 말 것.

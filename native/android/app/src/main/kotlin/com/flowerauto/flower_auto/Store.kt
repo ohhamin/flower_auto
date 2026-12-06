@@ -42,9 +42,47 @@ fun digest(s:String)=MessageDigest.getInstance("SHA-256").digest(s.toByteArray()
 fun obj(vararg p:Pair<String,Any?>)=JSONObject().apply { p.forEach { put(it.first,it.second ?: JSONObject.NULL) } }
 fun JSONArray.objects()=(0 until length()).map { getJSONObject(it) }
 
+// Flutter's secure-storage bridge uses Android Keystore via Vault.
+ // Keep the old encrypted "key" entry in place for existing installs.
+class LocalSecrets(c:Context) {
+    private val prefs=c.getSharedPreferences("flower_settings",Context.MODE_PRIVATE)
+    private fun read(name:String)=prefs.getString(name,null)?.let { Vault.open(it) } ?: ""
+    fun apiKey()=read("key")
+    fun hasApiKey()=prefs.contains("key")
+    fun hasSiteId()=prefs.contains("site_id")
+    fun hasSitePassword()=prefs.contains("site_password")
+    // Native-only access for a future site adapter. Never serialize these values to Dart.
+    fun siteCredentials():SiteCredentials {
+        val id=read("site_id")
+        val password=read("site_password")
+        require(id.isNotBlank() && password.isNotEmpty()) { "Site credentials not configured" }
+        return SiteCredentials(id,password)
+    }
+    fun stageApiKey(e:android.content.SharedPreferences.Editor,key:String) {
+        if(key.isNotBlank()) {
+            val trimmed=key.trim()
+            require(trimmed.length<=4096 && trimmed.none { it.isWhitespace() || it.isISOControl() })
+            e.putString("key",Vault.seal(trimmed))
+        }
+    }
+    fun saveSite(j:JSONObject) {
+        val id=j.optString("siteId").trim()
+        val password=j.optString("sitePassword")
+        require(id.length<=1024 && password.length<=4096)
+        require(id.isNotEmpty() || hasSiteId()) { "Site ID required" }
+        require(password.isNotEmpty() || hasSitePassword()) { "Site password required" }
+        val e=prefs.edit()
+        if(id.isNotEmpty()) e.putString("site_id",Vault.seal(id))
+        if(password.isNotEmpty()) e.putString("site_password",Vault.seal(password))
+        check(e.commit())
+    }
+    fun clearSite() { check(prefs.edit().remove("site_id").remove("site_password").commit()) }
+}
+class SiteCredentials(val id:String,val password:String)
 class Config(c:Context) {
     private val p=c.getSharedPreferences("flower_settings",Context.MODE_PRIVATE)
-    val key get()=p.getString("key",null)?.let { Vault.open(it) } ?: ""
+    val secrets=LocalSecrets(c)
+    val key get()=secrets.apiKey()
     val model get()=p.getString("model","gpt-4.1-mini")!!
     val days get()=p.getInt("days",7)
     val wait get()=p.getInt("wait",60)
@@ -53,16 +91,16 @@ class Config(c:Context) {
     val consent get()=p.getBoolean("consent",false)
     val kakao get()=p.getBoolean("kakao",true)
     val sms get()=p.getBoolean("sms",true)
-    fun public()=obj("hasKey" to p.contains("key"),"model" to model,"days" to days,"wait" to wait,"local" to local,"ai" to ai,"consent" to consent,"kakao" to kakao,"sms" to sms)
+    fun public()=obj("hasKey" to secrets.hasApiKey(),"hasSiteId" to secrets.hasSiteId(),"hasSitePassword" to secrets.hasSitePassword(),"model" to model,"days" to days,"wait" to wait,"local" to local,"ai" to ai,"consent" to consent,"kakao" to kakao,"sms" to sms)
     fun save(j:JSONObject) {
         val e=p.edit()
-        if(j.has("key") && j.optString("key").isNotBlank()) e.putString("key",Vault.seal(j.getString("key").trim()))
-        if(j.optBoolean("clearKey")) e.remove("key")
+        if(j.has("key")) secrets.stageApiKey(e,j.optString("key"))
+        if(j.optBoolean("clearKey")) e.remove("key").putBoolean("ai",false)
         if(j.has("model")) e.putString("model",j.getString("model").trim().ifEmpty { "gpt-4.1-mini" })
         if(j.has("days")) e.putInt("days",j.getInt("days").coerceIn(1,365))
         if(j.has("wait")) e.putInt("wait",j.getInt("wait").coerceIn(10,600))
         for(k in listOf("local","ai","consent","kakao","sms")) if(j.has(k)) e.putBoolean(k,j.getBoolean(k))
-        e.commit()
+        check(e.commit())
     }
 }
 class Store private constructor(c:Context):SQLiteOpenHelper(c,"flower.db",null,2) {

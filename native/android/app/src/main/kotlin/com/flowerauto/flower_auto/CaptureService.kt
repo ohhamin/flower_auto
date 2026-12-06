@@ -36,16 +36,17 @@ class CaptureService:NotificationListenerService() {
             val e=n.extras ?: Bundle.EMPTY
             val title=e.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
             val room=e.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString().orEmpty()
-            val style=Notification.MessagingStyle.extractMessagingStyleFromNotification(n)
+            val messages=Notification.MessagingStyle.Message.getMessagesFromBundleArray(e.getParcelableArray(Notification.EXTRA_MESSAGES))
+            val isGroup=e.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION,false)
             var added=false
             val store=Store.get(this)
-            if(style!=null && style.messages.isNotEmpty()) {
-                for(m in style.messages) {
+            if(messages.isNotEmpty()) {
+                for(m in messages) {
                     val sender=m.senderPerson?.name?.toString() ?: m.sender?.toString() ?: title
                     val who=sender.ifBlank { "알 수 없는 발신자" }
                     val body=m.text?.toString().orEmpty()
                     val person=m.senderPerson?.key ?: m.senderPerson?.uri ?: who
-                    val group=digest(source+"|"+(n.shortcutId ?: room.ifBlank { if(style.isGroupConversation) title else person })+"|"+person)
+                    val group=digest(source+"|"+(n.shortcutId ?: room.ifBlank { if(isGroup) title else person })+"|"+person)
                     val ts=if(m.timestamp>0) m.timestamp else sbn.postTime
                     val id=digest(group+"|"+ts+"|"+body)
                     if(store.ingest(id,group,source,who,body,ts)) added=true
