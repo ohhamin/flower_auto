@@ -34,17 +34,57 @@ String money(dynamic x) {
   if(n==null) return x.toString();
   return '${n.toString().replaceAllMapped(RegExp(r'\B(?=(\d{3})+(?!\d))'),(_)=>',')}원';
 }
+const apiModels=<String,String>{
+  'gpt-5.4-mini':'GPT-5.4 mini · 추천',
+  'gpt-5.4-nano':'GPT-5.4 nano · 비용 절약',
+  'gpt-5.4':'GPT-5.4 · 고성능',
+  'gpt-4.1-mini':'GPT-4.1 mini · 기존 모델',
+};
+Map<String,String> modelChoices(String current)=>{...apiModels,if(current.isNotEmpty&&!apiModels.containsKey(current))current:'$current · 기존 설정'};
+
+// Unlike showDialog's result, completed waits for the route's exit transition
+// and removal of the editable widgets before callers dispose controllers.
+Future<T?> inputDialog<T>({required BuildContext context,required WidgetBuilder builder}) async {
+  final navigator=Navigator.of(context,rootNavigator:true);
+  final route=DialogRoute<T>(context:context,builder:builder);
+  final result=await navigator.push<T>(route);
+  await route.completed;
+  return result;
+}
 const fields={'orderer':'보내는 사람','product':'제품','price':'가격(원)','date':'주문요청일','time':'주문요청시간','place':'장소','ribbon':'리본메시지','notes':'비고'};
 
 class FlowerAuto extends StatelessWidget {
   const FlowerAuto({super.key});
-  ThemeData theme(Brightness b) => ThemeData(
-    useMaterial3:true,
-    colorScheme:ColorScheme.fromSeed(seedColor:const Color(0xff365e4d),brightness:b),
-    textTheme: const TextTheme(bodyMedium:TextStyle(fontSize:17),bodyLarge:TextStyle(fontSize:18),titleMedium:TextStyle(fontSize:19,fontWeight:FontWeight.w600),titleLarge:TextStyle(fontSize:23,fontWeight:FontWeight.w700),labelLarge:TextStyle(fontSize:16)),
-    inputDecorationTheme:const InputDecorationTheme(border:OutlineInputBorder()),
-    cardTheme:const CardThemeData(elevation:0,margin:EdgeInsets.symmetric(vertical:6)),
-  );
+  ThemeData theme(Brightness b) {
+    final dark=b==Brightness.dark;
+    final c=ColorScheme.fromSeed(seedColor:const Color(0xff3182f6),brightness:b).copyWith(
+      primary:dark?const Color(0xff75aaff):const Color(0xff3182f6),
+      onPrimary:dark?const Color(0xff101827):Colors.white,
+      primaryContainer:dark?const Color(0xff263c59):const Color(0xffe8f3ff),
+      onPrimaryContainer:dark?const Color(0xffd5e8ff):const Color(0xff1959ad),
+      surface:dark?const Color(0xff20252d):Colors.white,
+      onSurface:dark?const Color(0xfff2f4f6):const Color(0xff191f28),
+      onSurfaceVariant:dark?const Color(0xffb0b8c1):const Color(0xff6b7684),
+      surfaceContainerHighest:dark?const Color(0xff303640):const Color(0xfff2f4f6),
+      outlineVariant:dark?const Color(0xff373e48):const Color(0xffe5e8eb),
+    );
+    final bg=dark?const Color(0xff15191f):const Color(0xfff2f4f6);
+    final rounded=RoundedRectangleBorder(borderRadius:BorderRadius.circular(20));
+    final field=OutlineInputBorder(borderRadius:BorderRadius.circular(14),borderSide:BorderSide.none);
+    return ThemeData(
+      useMaterial3:true,colorScheme:c,scaffoldBackgroundColor:bg,
+      textTheme:const TextTheme(bodyMedium:TextStyle(fontSize:16,height:1.4),bodyLarge:TextStyle(fontSize:17,height:1.4),titleMedium:TextStyle(fontSize:18,fontWeight:FontWeight.w700),titleLarge:TextStyle(fontSize:23,fontWeight:FontWeight.w800),labelLarge:TextStyle(fontSize:16,fontWeight:FontWeight.w600)),
+      appBarTheme:AppBarTheme(backgroundColor:bg,foregroundColor:c.onSurface,elevation:0,scrolledUnderElevation:0,centerTitle:false,titleTextStyle:TextStyle(color:c.onSurface,fontSize:25,fontWeight:FontWeight.w800)),
+      cardTheme:CardThemeData(color:c.surface,surfaceTintColor:Colors.transparent,shape:rounded,elevation:0,margin:const EdgeInsets.symmetric(vertical:6)),
+      dialogTheme:DialogThemeData(backgroundColor:c.surface,surfaceTintColor:Colors.transparent,shape:rounded),
+      inputDecorationTheme:InputDecorationTheme(filled:true,fillColor:c.surfaceContainerHighest,border:field,enabledBorder:field,focusedBorder:field.copyWith(borderSide:BorderSide(color:c.primary,width:1.5)),contentPadding:const EdgeInsets.symmetric(horizontal:16,vertical:16)),
+      filledButtonTheme:FilledButtonThemeData(style:FilledButton.styleFrom(minimumSize:const Size(0,50),shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(14)))),
+      outlinedButtonTheme:OutlinedButtonThemeData(style:OutlinedButton.styleFrom(minimumSize:const Size(0,46),side:BorderSide(color:c.outlineVariant),shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(14)))),
+      dividerTheme:DividerThemeData(color:c.outlineVariant,thickness:1),
+      navigationBarTheme:NavigationBarThemeData(backgroundColor:c.surface,surfaceTintColor:Colors.transparent,indicatorColor:c.primaryContainer,height:70),
+      chipTheme:ChipThemeData(backgroundColor:c.surface,selectedColor:c.primaryContainer,side:BorderSide.none,shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(12)),padding:const EdgeInsets.symmetric(horizontal:10,vertical:6)),
+    );
+  }
   @override Widget build(BuildContext context)=>MaterialApp(
     title:'FlowerAuto',debugShowCheckedModeBanner:false,
     theme:theme(Brightness.light),darkTheme:theme(Brightness.dark),
@@ -91,7 +131,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Future<void> manual() async {
     final sender=TextEditingController();
     final body=TextEditingController();
-    final accepted=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+    final accepted=await inputDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
       title:const Text('메시지 수동 추가'),
       content:SizedBox(width:500,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
         TextField(controller:sender,decoration:const InputDecoration(labelText:'발신자 (선택)')),
@@ -110,7 +150,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
   Future<void> edit(Json o) async {
     final cs={for(final k in fields.keys) k:TextEditingController(text:value(o,k))};
-    final accepted=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+    final accepted=await inputDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
       title:const Text('주문 정보 수정'),
       content:SizedBox(width:500,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
         for(final e in fields.entries) Padding(padding:const EdgeInsets.only(bottom:12),child:TextField(controller:cs[e.key],keyboardType:e.key=='price'?TextInputType.number:TextInputType.text,maxLines:e.key=='notes'?3:1,decoration:InputDecoration(labelText:e.value,hintText:e.key=='date'?'YYYY-MM-DD':e.key=='time'?'HH:mm':null))),
@@ -206,7 +246,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     final now=DateTime.now().toUtc().add(const Duration(hours:9));
     final date='${now.year}-${now.month.toString().padLeft(2,'0')}-${now.day.toString().padLeft(2,'0')}';
     final amount=TextEditingController(text:value(o,'price')),day=TextEditingController(text:date);
-    final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('매출 확정'),content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
+    final yes=await inputDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('매출 확정'),content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
       const Text('실제 입금 또는 결제 확인 후에만 등록하세요. 주문 홈페이지 전송과는 별개입니다.'),
       const SizedBox(height:12),TextField(controller:amount,keyboardType:TextInputType.number,decoration:const InputDecoration(labelText:'실제 받은 금액(원)')),
       const SizedBox(height:12),TextField(controller:day,decoration:const InputDecoration(labelText:'입금일 (YYYY-MM-DD)')),
@@ -215,7 +255,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if(yes==true){if(n==null||n<0||!RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(dt)){toast('금액과 날짜를 확인해주세요.');return;}if(await act('payment',{'id':o['id'],'confirm':true,'amount':n,'date':dt}))toast('매출을 확정했습니다.');}
   }
   Future<void> undoPayment(Json o) async {
-    final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('매출 확정 취소'),content:const Text('확정 매출 집계에서 제외하고 주문대기로 되돌립니다. 실제 환불은 수행하지 않습니다.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('닫기')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('확정 취소'))]));
+    final yes=await inputDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('매출 확정 취소'),content:const Text('확정 매출 집계에서 제외하고 주문대기로 되돌립니다. 실제 환불은 수행하지 않습니다.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('닫기')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('확정 취소'))]));
     if(yes==true)await act('payment',{'id':o['id'],'confirm':false});
   }
   Widget dashboardPage(){
@@ -226,11 +266,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     final progress=total==0?0.0:(done/total).clamp(0.0,1.0).toDouble();
     final ready=settings['permission']==true && settings['hasKey']==true && settings['ai']==true && settings['consent']==true;
     return RefreshIndicator(onRefresh:refresh,child:ListView(physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.fromLTRB(16,10,16,24),children:[
-      Container(padding:const EdgeInsets.all(20),decoration:BoxDecoration(color:c.primaryContainer,borderRadius:BorderRadius.circular(22)),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-        Row(children:[Icon(Icons.local_florist_outlined,color:c.onPrimaryContainer,size:26),const SizedBox(width:8),Text('FlowerAuto',style:TextStyle(color:c.onPrimaryContainer,fontSize:17,fontWeight:FontWeight.w700)),const Spacer(),Icon(ready?Icons.check_circle_outline:Icons.info_outline,color:c.onPrimaryContainer)]),
-        const SizedBox(height:18),Text('오늘의 주문',style:TextStyle(color:c.onPrimaryContainer,fontSize:20)),
-        const SizedBox(height:5),Text('${count(stat('todayOrders'))}건',style:TextStyle(color:c.onPrimaryContainer,fontSize:42,fontWeight:FontWeight.w800)),
-        Text('오늘 등록된 신규 주문 · 확인필요 포함',style:TextStyle(color:c.onPrimaryContainer,fontSize:14)),
+      Container(padding:const EdgeInsets.all(20),decoration:BoxDecoration(color:c.surface,borderRadius:BorderRadius.circular(22)),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+        Row(children:[Icon(Icons.local_florist_outlined,color:c.primary,size:26),const SizedBox(width:8),Text('FlowerAuto',style:TextStyle(color:c.onSurface,fontSize:17,fontWeight:FontWeight.w700)),const Spacer(),Icon(ready?Icons.check_circle_outline:Icons.info_outline,color:c.onPrimaryContainer)]),
+        const SizedBox(height:18),Text('오늘의 주문',style:TextStyle(color:c.onSurfaceVariant,fontSize:20)),
+        const SizedBox(height:5),Text('${count(stat('todayOrders'))}건',style:TextStyle(color:c.onSurface,fontSize:42,fontWeight:FontWeight.w800)),
+        Text('오늘 등록된 신규 주문 · 확인필요 포함',style:TextStyle(color:c.onSurfaceVariant,fontSize:14)),
         const SizedBox(height:16),SizedBox(width:double.infinity,child:FilledButton.icon(onPressed:()=>openOrders('전체'),icon:const Icon(Icons.arrow_forward),label:const Text('주문현황 보기'))),
       ])),
       const SizedBox(height:22),salesPanel(),
@@ -315,7 +355,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     ]);
   }
   Future<void> confirmDelete(String title,String detail,String method,[Json args=const {}]) async {
-    final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+    final yes=await inputDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
       title:Text(title),content:Text(detail),actions:[
         TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('취소')),
         FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('삭제')),
@@ -345,7 +385,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Future<void> configureSite() async {
     final id=TextEditingController(),pw=TextEditingController();
     final form=GlobalKey<FormState>();
-    final saved=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+    final saved=await inputDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
       title:const Text('꽃 주문 사이트 계정'),
       content:SingleChildScrollView(child:Form(key:form,child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
         const Text('휴대폰의 암호화 저장소에만 보관합니다. 기존 값은 보안상 표시하지 않습니다.'),
@@ -357,24 +397,46 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       ]))),
       actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('취소')),FilledButton(onPressed:(){if(form.currentState?.validate()==true)Navigator.pop(ctx,true);},child:const Text('암호화 저장'))],
     ));
-    final args={'siteId':id.text,'sitePassword':pw.text};id.clear();pw.clear();id.dispose();pw.dispose();
+    final args={'siteId':id.text,'sitePassword':pw.text};id.dispose();pw.dispose();
     if(saved==true && await act('saveSite',args))toast('꽃 주문 사이트 계정을 저장했습니다.');
   }
   Future<void> configureKey() async {
-    final key=TextEditingController(),model=TextEditingController(text:value(settings,'model'));
-    final ok=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('OpenAI API 설정'),content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
-      const Text('앱 전용 프로젝트 키를 사용하세요. 키는 Android Keystore로 암호화됩니다. 모바일 직접 호출은 탈취 위험이 있습니다.'),
-      const SizedBox(height:12),TextField(controller:key,obscureText:true,autocorrect:false,enableSuggestions:false,enableIMEPersonalizedLearning:false,decoration:InputDecoration(labelText:settings['hasKey']==true?'새 API 키 (빈값이면 유지)':'API 키')),
-      const SizedBox(height:12),TextField(controller:model,decoration:const InputDecoration(labelText:'API 모델 ID')),
-    ])),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('취소')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('저장'))]));
-    final args={'key':key.text,'model':model.text};key.clear();key.dispose();model.dispose();if(ok==true && await act('saveSettings',args))toast('OpenAI 설정을 저장했습니다.');
+    final key=TextEditingController();
+    final current=value(settings,'model');
+    final models=modelChoices(current);
+    String selected=current.isEmpty?'gpt-5.4-mini':current;
+    final hadKey=settings['hasKey']==true;
+    final form=GlobalKey<FormState>();
+    final ok=await inputDialog<bool>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,setLocal)=>AlertDialog(
+      title:const Text('OpenAI API 설정'),
+      content:SingleChildScrollView(child:Form(key:form,child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
+        const Text('API 키',style:TextStyle(fontWeight:FontWeight.w700)),
+        const SizedBox(height:8),
+        TextFormField(controller:key,obscureText:true,autocorrect:false,enableSuggestions:false,enableIMEPersonalizedLearning:false,
+          decoration:InputDecoration(hintText:hadKey?'빈칸이면 기존 키 유지':'sk-...',prefixIcon:const Icon(Icons.key_outlined)),
+          validator:(v)=>!hadKey&&(v??'').trim().isEmpty?'API 키를 입력해주세요.':null),
+        const SizedBox(height:20),const Text('분석 모델',style:TextStyle(fontWeight:FontWeight.w700)),
+        const SizedBox(height:8),
+        DropdownButtonFormField<String>(initialValue:selected,isExpanded:true,
+          decoration:const InputDecoration(prefixIcon:Icon(Icons.auto_awesome_outlined)),
+          items:models.entries.map((e)=>DropdownMenuItem(value:e.key,child:Text(e.value,overflow:TextOverflow.ellipsis))).toList(),
+          onChanged:(v){if(v!=null)setLocal(()=>selected=v);}),
+        const SizedBox(height:12),
+        const Text('키는 기기에 암호화 저장됩니다. 프로젝트에서 모델 사용 권한이 있는지 연결 테스트로 확인하세요.',style:TextStyle(fontSize:13)),
+      ]))),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('취소')),
+        FilledButton(onPressed:(){if(form.currentState?.validate()==true){FocusScope.of(ctx).unfocus();Navigator.pop(ctx,true);}},child:const Text('저장'))],
+    )));
+    final args={'key':key.text.trim(),'model':selected};
+    key.dispose();
+    if(ok==true&&mounted&&await act('saveSettings',args))toast('OpenAI 설정을 저장했습니다.');
   }
   Future<void> numberSetting(String key,String label,int min,int max) async {
     final c=TextEditingController(text:value(settings,key));
-    final ok=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:Text(label),content:TextField(controller:c,keyboardType:TextInputType.number,decoration:InputDecoration(helperText:'${min}~${max} 입력')),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('취소')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('저장'))]));
+    final ok=await inputDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:Text(label),content:TextField(controller:c,keyboardType:TextInputType.number,decoration:InputDecoration(helperText:'${min}~${max} 입력')),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('취소')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('저장'))]));
     final n=int.tryParse(c.text);c.dispose();if(ok==true){if(n==null||n<min||n>max){toast('허용 범위를 확인해주세요.');return;}await act('saveSettings',{key:n});}
   }
-  Widget settingsPage()=>ListView(padding:const EdgeInsets.all(12),children:[
+  Widget settingsPage()=>ListView(padding:const EdgeInsets.fromLTRB(16,12,16,24),children:[
     Text('메시지 수집',style:Theme.of(context).textTheme.titleLarge),
     Card(child:Column(children:[
       ListTile(title:const Text('알림 접근 권한'),subtitle:Text(settings['permission']==true?'허용됨':'허용 필요'),trailing:const Icon(Icons.chevron_right),onTap:()=>act('permission')),
@@ -384,7 +446,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     ])),
     const SizedBox(height:12),Text('AI 분석',style:Theme.of(context).textTheme.titleLarge),
     Card(child:Column(children:[
-      ListTile(title:const Text('OpenAI API 키 및 모델'),subtitle:Text('${settings['hasKey']==true?'키 등록됨':'키 미등록'} · ${value(settings,'model')}'),trailing:const Icon(Icons.chevron_right),onTap:configureKey),
+      ListTile(title:const Text('OpenAI API 키 및 모델'),leading:const Icon(Icons.key_outlined),subtitle:Text('${settings['hasKey']==true?'키 등록됨':'키 미등록'} · ${value(settings,'model')}'),trailing:const Icon(Icons.chevron_right),onTap:configureKey),
       ListTile(leading:const Icon(Icons.wifi_tethering),title:const Text('API 연결 테스트'),subtitle:const Text('가상 주문으로 실제 모델 호출 · 소량의 API 비용 발생'),trailing:testingApi?const SizedBox(width:22,height:22,child:CircularProgressIndicator(strokeWidth:2)):const Icon(Icons.chevron_right),onTap:settings['hasKey']==true&&!testingApi?testApi:null),
       if(settings['hasKey']==true)ListTile(title:const Text('API 키 삭제'),onTap:()=>confirmDelete('API 키 삭제','저장된 API 키를 삭제하고 AI 자동 분석을 끕니다. 원본 메시지는 유지합니다.','saveSettings',{'clearKey':true,'ai':false})),
       SwitchListTile(title:const Text('외부 AI 전송 동의'),subtitle:const Text('선택한 메시지 원문과 관련 대화가 OpenAI API로 전송됩니다. 권한이 있는 업무 데이터만 사용하세요.'),value:settings['consent']==true,onChanged:(b)=>act('saveSettings',{'consent':b,if(!b)'ai':false})),
@@ -409,7 +471,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       if(usage.isEmpty)const ListTile(title:Text('기록된 사용량 없음')),
       for(final u in usage)ListTile(title:Text(value(u,'day')),subtitle:Text('입력 ${u['input']} · 출력 ${u['output']} 토큰'),trailing:Text('${u['calls']}회')),
     ])),
-    const SizedBox(height:16),const Text('FlowerAuto v0.4.1 · 로컬 저장 / 주문 홈페이지 연동 예정',textAlign:TextAlign.center,style:TextStyle(fontSize:14)),
+    const SizedBox(height:16),const Text('FlowerAuto v0.4.2 · 로컬 저장 / 주문 홈페이지 연동 예정',textAlign:TextAlign.center,style:TextStyle(fontSize:14)),
   ]);
   @override Widget build(BuildContext context)=>Scaffold(
     appBar:AppBar(title:Text(['대시보드','주문현황','설정'][tab]),actions:[IconButton(tooltip:'새로고침',onPressed:refresh,icon:const Icon(Icons.refresh))]),

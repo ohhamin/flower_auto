@@ -34,4 +34,24 @@ s=s.replace(old,'signingConfig = signingConfigs.getByName("flowerRelease")')
 s += '\n dependencies { implementation("androidx.work:work-runtime-ktx:2.9.1") }\n'
 p.write_text(s)
 PY
+# Android 9+ uses this adaptive launcher icon; no additional image dependency.
+res=android/app/src/main/res
+mkdir -p "$res/drawable" "$res/mipmap-anydpi-v26"
+cat > "$res/drawable/flower_icon_foreground.xml" <<'ICON'
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+  <path android:fillColor="#FFFFFF" android:pathData="M54,28 C46,28 44,37 48,43 C42,38 32,39 30,47 C28,55 35,60 43,58 C38,64 41,73 49,75 C57,77 62,70 60,62 C65,68 75,65 78,57 C81,49 75,43 67,44 C70,35 63,28 54,28 Z"/>
+  <path android:fillColor="#3182F6" android:pathData="M54,45 A9,9 0,1 0,54,63 A9,9 0,1 0,54,45 Z"/>
+  <path android:fillColor="#B7D8FF" android:pathData="M54,78 C57,70 65,68 72,70 C69,77 62,82 54,78 Z"/>
+</vector>
+ICON
+cat > "$res/drawable/flower_icon_background.xml" <<'ICON'
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle"><solid android:color="#3182F6"/></shape>
+ICON
+cat > "$res/mipmap-anydpi-v26/ic_launcher.xml" <<'ICON'
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@drawable/flower_icon_background"/>
+    <foreground android:drawable="@drawable/flower_icon_foreground"/>
+    <monochrome android:drawable="@drawable/flower_icon_foreground"/>
+</adaptive-icon>
+ICON
 flutter pub get
