@@ -201,7 +201,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Future<void> openFlowerOrder(Json o) async {
     final yes=await inputDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
       title:const Text('꽃팡 발주 준비'),
-      content:const Text('앱 안에서 꽃팡을 엽니다. 처음에는 직접 로그인 및 카카오톡 인증을 완료해주세요. 모바일 발주 화면에서 확인 가능한 입력란을 자동으로 채웁니다. 상품·배송지 선택 및 최종 결제액은 직접 확인하고 발주해주세요. 상단 자동 입력 버튼으로 다시 시도할 수 있습니다.'),
+      content:const Text('앱 안에서 꽃팡을 엽니다. 처음에는 직접 로그인 및 카카오톡 인증을 완료해주세요. 상품을 먼저 선택한 뒤 배송지 검색 및 입력을 시도합니다. 상품이 미확인 상태이면 임시 상품이 선택될 수 있으니 반드시 확인해주세요. 배송지 결과와 최종 결제액은 직접 확인하고 발주해주세요.'),
       actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('닫기')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('꽃팡 열기'))],
     ));
     if(yes==true&&mounted)await act('openOrderSite',{'id':o['id']});
@@ -528,7 +528,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       if(usage.isEmpty)const ListTile(title:Text('기록된 사용량 없음')),
       for(final u in usage)ListTile(title:Text(value(u,'day')),subtitle:Text('입력 ${u['input']} · 출력 ${u['output']} 토큰'),trailing:Text('${u['calls']}회')),
     ])),
-    const SizedBox(height:16),const Text('FlowerAuto v0.4.6 · 로컬 저장 / 꽃팡 발주 준비',textAlign:TextAlign.center,style:TextStyle(fontSize:14)),
+    const SizedBox(height:16),const Text('FlowerAuto v0.4.7 · 로컬 저장 / 꽃팡 발주 준비',textAlign:TextAlign.center,style:TextStyle(fontSize:14)),
   ]);
   @override Widget build(BuildContext context)=>Scaffold(
     appBar:AppBar(title:Text(['대시보드','주문현황','설정'][tab]),actions:[IconButton(tooltip:'새로고침',onPressed:refresh,icon:const Icon(Icons.refresh))]),

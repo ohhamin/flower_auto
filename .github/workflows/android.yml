@@ -22,6 +22,8 @@ jobs:
       - run: bash scripts/bootstrap_android.sh
       - run: flutter analyze --no-fatal-infos
       - run: flutter test
+      - name: Validate autofill JavaScript syntax
+        run: node -e 'new Function("return (" + require("fs").readFileSync("native/android/app/src/main/assets/flower_autofill.js", "utf8") + ")")'
       - run: flutter build apk --debug
       - name: Configure fixed signing key
         id: signing

@@ -72,17 +72,92 @@ function(order, explicit) {
     if(!e.name||group.length<2||(checked&&!checked.defaultChecked)){report(title,false);return;}
     e.click();report(title,e.checked);
   };
+  const buttonText=e=>normalize(e.tagName==='INPUT'?e.value:e.innerText||e.textContent);
+  const buttons=Array.from(document.querySelectorAll('button,a,input[type=button],input[type=submit]')).filter(e=>visible(e)&&!e.disabled);
+  const uniqueButton=(names,within=document)=>{
+    const wanted=names.map(normalize);
+    const matches=buttons.filter(e=>within.contains(e)&&wanted.includes(buttonText(e)));
+    return matches.length===1?matches[0]:null;
+  };
+  // Product list: both catalog code AND exact product name must match one row.
+  // The three non-product charges/cancellation rows are never supplied by native code.
+  const productTables=Array.from(document.querySelectorAll('table')).filter(t=>{
+    if(!visible(t))return false;
+    const rows=Array.from(t.rows||[]);
+    return rows.some(r=>{const c=Array.from(r.cells).map(x=>normalize(x.innerText));return c.length===3&&c[0]==='순번'&&c[1]==='코드'&&c[2]==='상품명';});
+  });
+  if(productTables.length===1 && !text.includes('경조사어')){
+    result.screen='product';
+    const matches=Array.from(productTables[0].rows).filter(r=>{
+      const c=Array.from(r.cells);
+      return visible(r)&&c.length===3&&String(c[1].innerText).trim()===String(order.productCode)&&normalize(c[2].innerText)===normalize(order.product);
+    });
+    if(matches.length===1 && !document.documentElement.dataset.flowerProductClicked){
+      const cell=matches[0].cells[2];
+      const link=Array.from(cell.querySelectorAll('a,button')).filter(visible);
+      const target=link.length===1?link[0]:cell;
+      document.documentElement.dataset.flowerProductClicked='1';
+      target.click();
+      result.productClicked=true;
+      report('상품 선택 요청',true);
+    } else result.skipped.push('상품명/코드 확인 후 직접 선택');
+    return result;
+  }
   // Search popup only: never run on a login form or arbitrary page.
   if(text.includes('도로명주소')&&text.includes('지번주소')&&text.includes('검색')&&!text.includes('경조사어')){
     result.screen='address';
-    if(!explicit)return result;
     const search=controls.filter(e=>editable(e)&&e.tagName==='INPUT'&&['text','search'].includes(e.type));
     const field=find(['검색','검색어','배송지검색','주소검색','상호'],e=>e.tagName==='INPUT'&&['text','search'].includes(e.type))||(search.length===1?search[0]:null);
-    if(order.place)report('배송지 검색어',write(field,String(order.place)));
+    if(order.place){
+      const wasEmpty=field&&!String(field.value||'').trim();
+      const ok=write(field,String(order.place));
+      report('배송지 검색어',ok);
+      const searchButton=uniqueButton(['검색']);
+      if(ok&&searchButton&&order.autoAddressSearch&&(wasEmpty||explicit)&&!document.documentElement.dataset.flowerAddressSearch){
+        document.documentElement.dataset.flowerAddressSearch='1';
+        result.searchStarted=true;
+        searchButton.click();
+      }
+      result.skipped.push('배송지 검색 결과 직접 선택');
+    }
     return result;
   }
   if(!(text.includes('본부발주')&&text.includes('배송지')&&text.includes('경조사어')&&text.includes('발주하기')&&text.includes('받는분')))return result;
   result.screen='order';
+  // Match the readonly display input and its adjacent search button. Never write product/address IDs.
+  const allInputs=Array.from(document.querySelectorAll('input')).filter(e=>visible(e)&&!['hidden','password','button','submit','file','checkbox','radio'].includes(e.type));
+  const findLookup=(buttonNames,labelsWanted)=>{
+    const expected=labelsWanted.map(normalize);
+    const matches=[];
+    for(const e of allInputs){
+      if(!e.readOnly&&!e.disabled) continue;
+      for(let p=e.parentElement,depth=0;p&&depth<5;p=p.parentElement,depth++){
+        const inside=allInputs.filter(x=>p.contains(x));
+        if(inside.length>2)break;
+        const b=uniqueButton(buttonNames,p);
+        if(!b)continue;
+        const ls=Array.from(labels(e));
+        const heading=normalize(p.previousElementSibling?.innerText);
+        const own=normalize(p.innerText);
+        const exact=ls.some(l=>expected.includes(l))||expected.includes(heading)||expected.some(l=>own===l+buttonText(b)||own===buttonText(b)+l);
+        if(exact||buttonNames.some(n=>normalize(n)==='배송지검색')){matches.push({input:e,button:b});break;}
+      }
+    }
+    const unique=matches.filter((x,i)=>matches.findIndex(y=>y.input===x.input&&y.button===x.button)===i);
+    return unique.length===1?unique[0]:null;
+  };
+  const productLookup=findLookup(['검색','상품검색'],['상품','상품명']);
+  const selected=productLookup?String(productLookup.input.value||'').trim():'';
+  if(productLookup&&!selected&&order.allowOpenProduct&&!document.documentElement.dataset.flowerProductOpen){
+    document.documentElement.dataset.flowerProductOpen='1';result.productOpened=true;productLookup.button.click();return result;
+  }
+  const productConfirmed=!!selected&&normalize(selected)===normalize(order.product);
+  if(productConfirmed)report('상품 선택 확인',true);
+  else result.skipped.push('상품 검색 및 선택');
+  const addressLookup=findLookup(['배송지검색'],['배송지','배달장소']);
+  if(productConfirmed&&addressLookup&&!String(addressLookup.input.value||'').trim()&&order.place&&order.allowOpenAddress&&!document.documentElement.dataset.flowerAddressOpen){
+    document.documentElement.dataset.flowerAddressOpen='1';result.addressOpened=true;addressLookup.button.click();return result;
+  }
   textField('productDetail','상세 상품명',['상세상품명']);
   select('quantity','수량',['수량'],[String(order.quantity||''),String(order.quantity||'')+'개']);
   textField('originalAmount','원청액',['원청금액','원청액','원청액옵션제외']);
@@ -119,6 +194,6 @@ function(order, explicit) {
     if(e&&e.checked!==wanted&&e.checked===e.defaultChecked)e.click();
     report('현장사진 요청',!!e&&e.checked===wanted);
   }
-  result.skipped.push('상품 검색 및 선택','배송지 검색 및 선택','최종 결제액 확인');
+  result.skipped.push('배송지 검색 결과 확인 및 선택','최종 결제액 확인');
   return result;
 }

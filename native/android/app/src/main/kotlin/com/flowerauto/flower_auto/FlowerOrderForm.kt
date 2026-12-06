@@ -3,7 +3,17 @@ package com.flowerauto.flower_auto
 import org.json.JSONObject
 
 object FlowerOrderForm {
-    val products=listOf("근조(특특대)","근조바구니(대)","용수바구니","축하3단","축하3단(특)","축하3단(특대)","축하(4단)","축하(5단)","축하오브제(기본)","축하오브제(생화)","축하(쌀화환10kg)","축하(쌀화환20kg)","축하3단(광역시)","축하오브제2단","축하오브제2단(생화)","축하3단(특특대)","근조3단","근조3단(특)","근조3단(특대)","근조(4단)","근조(5단)","근조바구니","근조(짱구2단)","근조오브제(기본)","근조(쌀화환10kg)","근조(쌀화환20kg)","근조3단(광역시)","근조오브제2단","스탠드1단(짱구1단)","근조3단(대)","스탠드2단(짱구2단)","근조(짱구1단)","용수바구니(특)","근조3단(특특대)","동양란","서양란","꽃바구니","꽃다발","과일바구니","관엽","분재")
+    val productCodes=linkedMapOf("근조(특특대)" to 40,"근조바구니(대)" to 46,"용수바구니" to 47,"축하3단" to 1,"축하3단(특)" to 2,"축하3단(특대)" to 3,"축하(4단)" to 4,"축하(5단)" to 5,"축하오브제(기본)" to 6,"축하오브제(생화)" to 7,"축하(쌀화환10kg)" to 16,"축하(쌀화환20kg)" to 17,"축하3단(광역시)" to 31,"축하오브제2단" to 43,"축하오브제2단(생화)" to 44,"축하3단(특특대)" to 56,"근조3단" to 8,"근조3단(특)" to 9,"근조3단(특대)" to 10,"근조(4단)" to 11,"근조(5단)" to 12,"근조바구니" to 13,"근조(짱구2단)" to 14,"근조오브제(기본)" to 15,"근조(쌀화환10kg)" to 18,"근조(쌀화환20kg)" to 19,"근조3단(광역시)" to 32,"근조오브제2단" to 33,"스탠드1단(짱구1단)" to 41,"근조3단(대)" to 51,"스탠드2단(짱구2단)" to 53,"근조(짱구1단)" to 54,"용수바구니(특)" to 55,"근조3단(특특대)" to 57,"동양란" to 27,"서양란" to 23,"꽃바구니" to 24,"꽃다발" to 25,"과일바구니" to 28,"관엽" to 29,"분재" to 35)
+    val products=productCodes.keys.toList()
+    // Unresolved product is a WebView draft only; never save it as AI-confirmed data.
+    fun draftProduct(o:JSONObject):String {
+        val known=o.optString("product")
+        if(known in productCodes) return known
+        val context=listOf("productDetail","ribbon","notes","place").joinToString(" ") { if(o.isNull(it)) "" else o.optString(it) }
+        val mourning=listOf("근조","장례","부고","빈소","명복","조문","상주").any { context.contains(it) }
+        val celebration=listOf("축하","결혼","웨딩","예식","개업","축결혼","祝結婚","축발전","축개업").any { context.contains(it) }
+        return if(celebration && !mourning) "축하3단" else "근조3단"
+    }
     val fields=listOf("product","productDetail","quantity","price","originalAmount","settlementBase","settlementTotal","photoRequest","recipient","mobile","telephone","date","deliveryMode","time","place","addressDetail","messageType","ribbon","orderer","ribbonSender1","ribbonSender2","ribbonSender3","ribbonSender4","ribbonSender5","notes")
     private val numeric=setOf("quantity","price","originalAmount","settlementBase","settlementTotal")
     val messageTypes=listOf("카드만","리본만","카드+리본 모두")
