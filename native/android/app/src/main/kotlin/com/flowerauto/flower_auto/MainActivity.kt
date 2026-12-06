@@ -1,0 +1,59 @@
+package com.flowerauto.flower_auto
+
+import android.content.Intent
+import android.provider.Settings
+import android.content.ComponentName
+import android.app.NotificationManager
+import android.content.Context
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+import java.util.UUID
+import java.util.concurrent.Executors
+import org.json.JSONObject
+
+class MainActivity:FlutterActivity() {
+    private val executor=Executors.newSingleThreadExecutor()
+    override fun configureFlutterEngine(engine:FlutterEngine) {
+        super.configureFlutterEngine(engine)
+        Schedule.recovery(this)
+        MethodChannel(engine.dartExecutor.binaryMessenger,"flowerauto/native").setMethodCallHandler { call,result ->
+            if(call.method=="permission") {
+                startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));result.success(null);return@setMethodCallHandler
+            }
+            executor.execute {
+                try {
+                    val store=Store.get(this);val cfg=Config(this)
+                    val args=JSONObject(call.arguments as? String ?: "{}")
+                    val out:Any?=when(call.method) {
+                        "groups"->store.groups(args.optInt("limit",300)).toString()
+                        "messages"->store.messages("grp=?",arrayOf(args.getString("group")),args.optInt("limit",500)).toString()
+                        "orders"->store.orders(limit=args.optInt("limit",500)).toString()
+                        "settings"->cfg.public().apply {
+                            val nm=getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                            put("permission",nm.isNotificationListenerAccessGranted(ComponentName(this@MainActivity,CaptureService::class.java)))
+                            put("captureError",getSharedPreferences("flower_health",Context.MODE_PRIVATE).getLong("captureError",0))
+                        }.toString()
+                        "saveSettings"->{ cfg.save(args);Schedule.queue(this,true);null }
+                        "manual"->{
+                            val body=args.getString("text").trim();require(body.isNotEmpty())
+                            val sender=args.optString("sender").trim().ifEmpty { "수동 입력" }
+                            val id=UUID.randomUUID().toString()
+                            val existing=args.optString("group")
+                            val group=existing.ifBlank { digest("MANUAL|"+id) }
+                            store.ingest(id,group,"MANUAL",sender,body,System.currentTimeMillis(),true)
+                            Schedule.queue(this,true);null
+                        }
+                        "retry"->{Schedule.queue(this,true);null}
+                        "edit"->{store.edit(args.getString("id"),args.getJSONObject("fields"));null}
+                        "review"->{store.review(args.getString("id"),args.getBoolean("approve"),args.optString("target"));null}
+                        "usage"->store.usageList().toString()
+                        else->throw IllegalArgumentException("Unknown operation")
+                    }
+                    runOnUiThread { result.success(out) }
+                } catch(_:Exception) {runOnUiThread {result.error("FLOWER","처리에 실패했습니다. 설정과 입력 내용을 확인하세요.",null)}}
+            }
+        }
+    }
+    override fun onDestroy() { executor.shutdown();super.onDestroy() }
+}

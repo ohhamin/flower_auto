@@ -1,0 +1,14 @@
+/.dart_tool/
+/build/
+/android/
+/.idea/
+*.iml
+.env
+.env.*
+*.jks
+*.keystore
+*.apk
+*.db
+*.db-*
+*.log
+/local.properties

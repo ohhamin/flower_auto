@@ -1,3 +1,125 @@
 # FlowerAuto
 
-안드로이드 꽃 주문 관리 앱. Flutter UI와 Kotlin 네이티브 수집/분석 서비스로 구성합니다.
+안드로이드 전용 꽃 주문 메시지 수집·AI 분류·주문 관리 앱 (v0.1.0 MVP).
+
+## 1. 목표와 범위
+- 카카오톡/문자 앱의 신규 알림을 사용자 동의로 수집한다. 실제 채팅 DB나 과거 문자 DB를 직접 읽지 않는다.
+- 발신자/채널/대화방 기준으로 원문을 묶고 최신순 표시한다.
+- 기본 전체 AI 분석, 선택적 보수적 로컬 필터링, 분할 메시지 대기 60초.
+- 제품, 가격, 주문요청일, 주문요청시간, 장소, 리본메시지, 비고 추출.
+- 신규 주문은 주문대기, 필수 정보 누락/불확실은 확인필요, 변경/취소는 사용자 확인 후 적용.
+- 주문현황에서 수동 메시지 붙여넣기 가능. 기존 대화 상세에서도 수동 추가 가능.
+- 주문 홈페이지 로그인 및 등록은 **미구현**. 주문하기 버튼은 안내만 표시하며 성공 처리하지 않는다.
+- 별도 서버 없음. OpenAI API 호출 시에만 외부 통신. 추후 AWS Lambda 등의 API 프록시를 적용할 수 있다.
+
+## 2. 기술 구성
+| 영역 | 기술 |
+| --- | --- |
+| UI | Flutter Material 3, 한국어, 시스템 라이트/다크, 17~18sp 본문 |
+| 네이티브 | Kotlin, NotificationListenerService |
+| 저장 | SQLiteOpenHelper, WAL, 앱 전용 내부 저장소 |
+| 암호화 | Android Keystore AES-256/GCM, API 키 및 원문·발신자·주문 JSON 필드 암호화 |
+| 분석 | WorkManager, HTTPS Chat Completions JSON mode |
+| 브리지 | MethodChannel flowerauto/native |
+| 최소 OS | Android 9 이상(API 28), 실제 최신 기기 검증 필요 |
+
+## 3. 설치/빌드
+Flutter stable SDK, Android SDK, JDK 17, bash, Python 3이 필요하다. Android 스캐폴드 및 Gradle wrapper는 Flutter SDK 버전에 맞추기 위해 생성 스크립트로 구성한다. 커스텀 Android 소스는 native/android에 있으며 생성된 android 폴더는 gitignore 처리한다. 직접 수정은 native/android에 적용한다.
+
+~~~bash
+git clone https://github.com/ohhamin/flower_auto.git
+cd flower_auto
+bash scripts/bootstrap_android.sh
+flutter analyze
+flutter test
+flutter build apk --debug
+# 연결된 안드로이드 실기기에 설치
+adb install -r build/app/outputs/flutter-apk/app-debug.apk
+~~~
+
+GitHub Actions의 FlowerAuto Android 워크플로가 master/main push 및 수동 실행에 대해 분석, 테스트, debug APK 빌드를 수행한다. 성공하면 Artifacts의 FlowerAuto-debug ZIP에서 APK를 받을 수 있다. debug 서명이며 배포용 release signing은 미설정. 다른 CI 실행에서 생성한 debug keystore가 달라지면 기존 APK 위에 설치하지 못할 수 있다(앱 삭제 시 로컬 데이터와 키가 사라지므로 주의).
+
+## 4. 처음 사용하기
+1. 앱 실행 후 설정 > 알림 접근 권한에서 FlowerAuto 허용. Android 버전에 따라 직접 설치 앱의 제한된 설정 허용이 필요할 수 있다.
+2. 카카오톡/문자 알림 내용 표시를 활성화한다.
+3. OpenAI API 설정에서 별도 API 프로젝트 키 및 모델 ID를 입력한다. Plus 구독과 API 결제는 별도이다. 기본 모델은 gpt-4.1-mini이며 계정에서 사용 가능해야 한다.
+4. 고객 데이터 처리 권한 및 외부 전송 근거 확인 후 외부 AI 전송 동의, AI 자동 분석 활성화. 첫 설치 시 AI와 외부 전송은 OFF로 안전하게 시작한다.
+5. 주문현황 > 메시지 수동 추가로 가상의 테스트 주문 입력. 주문 카드 및 원본 확인.
+6. 실제 카카오톡/문자 테스트를 거쳐 누락 여부 확인 후 업무에 사용한다.
+
+## 5. 화면
+- 전체 메시지: 채널 필터, 미분석 필터, 발신자/최근 메시지 검색, 최신 대화 순서, 대화 상세(최신순), 대화에 수동 추가. 기본 300개 그룹 및 상세 500개 메시지, 더 보기로 확대.
+- 주문현황: 주문대기/확인필요/변경·취소 확인 수, 상태 필터, 수동 입력 버튼, 7개 주문 항목, 원본 메시지, 수정, 주문하기(미연동), 변경·취소 승인/반려. 기본 500개 주문, 더 보기 지원.
+- 설정: 권한, 채널별 수집, API 키·모델, 외부 전송 동의, AI ON/OFF, 로컬 필터 OFF 기본, 분석 대기 60초(10~600초), 일반 원문 보관 7일(1~365일), 실패 재분석, 최근 31일 일별 토큰 사용량.
+
+## 6. 수집과 그룹화
+지원 패키지: com.kakao.talk, com.samsung.android.messaging, com.google.android.apps.messaging, com.android.mms, com.android.messaging.
+MessagingStyle.messages 우선 사용(보낸 사람, 메시지, 시각), 없으면 EXTRA_BIG_TEXT / EXTRA_TEXT / EXTRA_TEXT_LINES 중 가장 긴 값을 선택한다. 그룹 summary는 중복 방지를 위해 제외한다. 수신 원문은 먼저 SQLite에 저장하고 그 후 작업을 예약한다.
+- 그룹: source + 알림 shortcut/대화방 이름 + 발신자 식별값의 SHA-256. 동일 전화번호/이름이더라도 문자와 카톡은 자동 병합하지 않는다.
+- 메시지 ID: 그룹, 시각, 내용 등의 SHA-256. MessagingStyle의 기존 메시지 재노출 중복을 줄인다. 알림 갱신/동일 내용 및 시각 충돌은 실기기 검증 필요.
+- 수동 신규 메시지는 독립 그룹으로 등록, 대화 상세에서 추가 시 기존 그룹 사용.
+- 동명이인, 단체방, 알림 메타데이터 변경은 동일인 식별을 완전히 보장하지 않는다.
+
+## 7. 처리 흐름과 정합성
+수신 -> 원본 저장(PENDING) -> 발신자별 60초 대기 -> 선택적 로컬 필터 -> AI 분류 -> 그룹/메시지 ID 검증 -> 주문/메시지 상태 원자적 커밋.
+WorkManager는 15초 버킷으로 중복 예약을 줄이고 설정된 대기 시간 이후 실행한다. 15분 주기 복구 작업도 예약된다. 60초는 마지막 메시지 기준 최소 대기이며 OS 절전/Doze/네트워크에 의해 지연된다. 지속 수신 시 10분 경과한 그룹도 처리 대상으로 선정한다. 수동 입력은 즉시 작업 예약.
+1회 API 요청에 최대 6개 그룹, 그룹별 최대 50개 미처리 메시지, 앞선 처리 메시지 최대 15개 및 기존 활성 주문 최대 10개를 참고로 보낸다. 그룹별 메시지 ID 전체 포함을 검증하며 여러 메시지로 주문 하나 또는 한 그룹에서 여러 주문을 표현할 수 있다.
+AI 결과 유형: ORDER, CHANGE, CANCEL, UNCERTAIN, NOT_ORDER. 필수 항목(제품/가격/날짜/시간/장소/리본)이 누락되면 REVIEW. 리본 없음은 명시적 '없음'으로 처리. 비고는 선택. 요청일/시간은 배송·납품 희망일시 의미로 가정하며 수신일시는 별도 저장.
+DB 트랜잭션으로 주문 생성과 상태 업데이트를 함께 적용. 오류 시 FAILED 및 재시도, 응답에 ID가 없으면 완료 처리하지 않는다. 키 또는 동의가 없으면 PENDING 유지. 기존 주문 변경/취소는 CHANGE_REVIEW 카드에서 기존 주문을 사용자가 지정하고 승인해야 반영한다. 승인 전 자동 수정하지 않는다.
+로컬 필터는 기본 OFF. ON이면 SMS 단독 인증번호 형식만 제외한다. 인증번호 등 비업무 개인정보는 외부 전송하지 않도록 실제 업무 환경에서 수집 채널과 동의 범위를 제한해야 한다.
+AI의 분류 자체는 오판 가능성이 있으며 업무 데이터로 정확도/재현율 검증이 필수다. 메시지 의미상 중복 주문은 자동으로 완전히 방지하지 못한다.
+
+## 8. 데이터 모델
+| 테이블 | 주요 컬럼 |
+| --- | --- |
+| messages | id PK, grp, source, sender(암호화), body(암호화), ts, received, state, error, pinned |
+| orders | id PK, grp, data(암호화 JSON), status, created, updated |
+| usage | day PK, input, output, calls |
+
+메시지 상태: PENDING, FAILED, ORDER, NOT_ORDER.
+주문 상태: WAITING, REVIEW, CHANGE_REVIEW, APPLIED, REJECTED, CANCELLED.
+주문 JSON: product, price, date, time, place, ribbon, notes, sender, source, action, target, reason, message_ids, originals.
+일반 처리 완료 원문은 설정 기간 이후 정리. 주문 연결 원문(pinned)과 실패/미분석 원문은 누락 방지를 위해 예외 보관. 주문 JSON에 해당 수신 원본을 스냅샷으로 저장한다. 별도 주문 삭제 및 보존 종료 정책은 추후 기능.
+DB는 앱 샌드박스에 있고 원문과 주문 필드는 AES-GCM 암호화한다. 전체 SQLite 파일 자체를 SQLCipher로 암호화한 것은 아니며 시각/상태/채널 등 메타데이터는 평문이다. Android 자동 백업 비활성화. 앱 삭제 또는 Keystore 손상 시 복구 불가. 백업/내보내기 미구현.
+
+## 9. API 보안 및 비용
+API 키는 설정에서 최초 입력하며 저장 후 다시 UI에 표시하지 않는다. Keystore 키로 AES/GCM 암호화해 SharedPreferences에 저장한다. APK/소스/로그에 키를 넣지 않는다. 기기에서 직접 호출하므로 실행 중 키 탈취 가능성을 배제할 수 없으며 OpenAI는 운영용 모바일 앱에서 서버 측 API 키 보관을 권장한다.
+OpenAI 전송 주소는 https://api.openai.com/v1/chat/completions 고정. 서버에는 앱에서 선택한 메시지 및 관련 문맥이 전송되므로 완전 온디바이스 AI는 아니다. 모델 변경 가능. 사용량은 정상 응답의 usage로 집계하며 실제 청구와 차이가 있을 수 있다. 비용 제한/차단 및 상세 청구 검증은 아직 미구현. 초기에는 소량으로 검증하고 별도 프로젝트 키/예산 경보를 설정할 것. API 오류에 재시도가 발생하므로 운영 시 사용량 감시 필요.
+추후 Analyzer 인터페이스를 Lambda/API Gateway 또는 다른 모델 어댑터로 교체할 수 있다. AWS 리소스는 이번 버전에 생성하지 않는다.
+
+## 10. 한계와 실기기 검증
+- 카카오톡 메시지 전문 100% 보장 불가: 무알림/읽고 있는 채팅방/알림 제한/장문 절단/이미지 및 파일은 수집 누락 가능.
+- SMS/MMS/RCS도 **알림**만 수집. READ_SMS/RECEIVE_SMS 권한 기반 SMS DB 및 과거 메시지는 이번 버전에 없음.
+- 절전, 강제 종료, 권한 취소, 재부팅, 알림 권한 제한, 네트워크 장애 시 작업 지연 또는 누락 가능.
+- 5,000건/일 목표에 대한 실제 부하 측정 및 정확도 시험 미수행. AI 오분류·알림 누락·중복·비용 및 WorkManager 처리량 검증 필요.
+- 필수 필드 의미 검증, 주문 원본 범위(앞선 문맥), 개인정보 삭제/내보내기, 취소 복구, 재시도 최대 횟수 및 비용 하드 리밋 보강 필요.
+- 수집은 본인 또는 처리 권한이 있는 업무 메시지에 한정하며 타인의 메시지 무단 수집 금지.
+
+### 검증 체크리스트
+- [ ] 카카오톡 100/400/1000/3000자 및 다중 메시지, 알림 원문과 앱 표시 비교
+- [ ] 삼성/구글 문자 앱 및 화면 꺼짐/절전/재부팅 상태
+- [ ] 60초 분할 주문, 같은 발신자의 두 주문, 동명이인/단체방
+- [ ] 주문 필수항목 누락, 변경/취소 승인 및 반려, 수동 입력
+- [ ] API 401/429/500, 네트워크 끊김, JSON ID 누락, 중복 재시도
+- [ ] 7일 만료 삭제 및 주문/실패 원본 유지
+- [ ] 5,000건/일 부하, 모델별 분류 재현율, API 실제 청구
+- [ ] 실제 꽃 주문 홈페이지 연동(2차)
+
+## 11. 디렉터리
+~~~text
+lib/main.dart                 Flutter UI 및 MethodChannel
+native/android/.../Store.kt   DB, 암호화, 설정, 트랜잭션
+native/android/.../CaptureService.kt  알림 수집, 작업 스케줄링
+native/android/.../AnalyzeWorker.kt   AI 요청, 검증, 재처리
+native/android/.../MainActivity.kt   Flutter 네이티브 브리지
+scripts/bootstrap_android.sh  Android 프로젝트 생성/오버레이
+test/widget_test.dart          기본 표시 로직 테스트
+.github/workflows/android.yml  CI 분석, 테스트, APK 생성
+~~~
+
+## 12. 다음 개발
+1. 실기기 APK 설치 및 카카오톡 알림 수집 검증.
+2. 테스트 주문으로 데이터 추출 검증, 필드 필수 여부 및 분할 대기 정책 조정.
+3. 진단/재처리, 주문 원문 연결, 중복 방지, 개인정보 보관 정책 및 예산 제한 보강.
+4. 주문 홈페이지 URL 및 실제 업무 흐름 확인 후 WebView 또는 허용된 API 연동. 실제 주문 전 사용자 승인, 중복 방지와 결과 검증 필수.
+5. 운영 시 Lambda 경유 API 키 보호, 안정적 서명 및 배포 검토.
