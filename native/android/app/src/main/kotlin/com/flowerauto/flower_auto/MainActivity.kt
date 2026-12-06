@@ -18,6 +18,15 @@ class MainActivity:FlutterActivity() {
         super.configureFlutterEngine(engine)
         Schedule.recovery(this)
         MethodChannel(engine.dartExecutor.binaryMessenger,"flowerauto/native").setMethodCallHandler { call,result ->
+            if(call.method=="notificationPermission") {
+                OrderAlerts.channel(this)
+                if(android.os.Build.VERSION.SDK_INT>=33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),2001)
+                } else {
+                    startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE,packageName))
+                }
+                result.success(null);return@setMethodCallHandler
+            }
             if(call.method=="permission") {
                 startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));result.success(null);return@setMethodCallHandler
             }
@@ -31,6 +40,7 @@ class MainActivity:FlutterActivity() {
                         "orders"->store.orders(limit=args.optInt("limit",500)).toString()
                         "settings"->cfg.public().apply {
                             val nm=getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                            put("notificationPermission",nm.areNotificationsEnabled())
                             put("permission",nm.isNotificationListenerAccessGranted(ComponentName(this@MainActivity,CaptureService::class.java)))
                             put("captureError",getSharedPreferences("flower_health",Context.MODE_PRIVATE).getLong("captureError",0))
                         }.toString()
@@ -42,11 +52,11 @@ class MainActivity:FlutterActivity() {
                             val body=args.getString("text").trim();require(body.isNotEmpty())
                             val sender=args.optString("sender").trim().ifEmpty { "수동 입력" }
                             val id=UUID.randomUUID().toString()
-                            val existing=args.optString("group")
-                            val group=existing.ifBlank { digest("MANUAL|"+id) }
+                            val group=digest("MANUAL|"+id)
                             store.ingest(id,group,"MANUAL",sender,body,System.currentTimeMillis(),true)
                             Schedule.queue(this,true);null
                         }
+                        "deleteOrder"->{store.deleteOrder(args.getString("id"));null}
                         "retry"->{store.resetFailures();Schedule.queue(this,true);null}
                         "edit"->{store.edit(args.getString("id"),args.getJSONObject("fields"));null}
                         "payment"->{store.payment(args.getString("id"),args.getBoolean("confirm"),args.optLong("amount"),args.optString("date"));null}

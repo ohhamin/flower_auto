@@ -86,12 +86,13 @@ class Config(c:Context) {
     val model get()=p.getString("model","gpt-4.1-mini")!!
     val days get()=p.getInt("days",7)
     val wait get()=p.getInt("wait",60)
-    val local get()=p.getBoolean("local",false)
+    val local get()=true
+    val notifications get()=p.getBoolean("notifications",true)
     val ai get()=p.getBoolean("ai",false)
     val consent get()=p.getBoolean("consent",false)
     val kakao get()=p.getBoolean("kakao",true)
     val sms get()=p.getBoolean("sms",true)
-    fun public()=obj("hasKey" to secrets.hasApiKey(),"hasSiteId" to secrets.hasSiteId(),"hasSitePassword" to secrets.hasSitePassword(),"model" to model,"days" to days,"wait" to wait,"local" to local,"ai" to ai,"consent" to consent,"kakao" to kakao,"sms" to sms)
+    fun public()=obj("hasKey" to secrets.hasApiKey(),"hasSiteId" to secrets.hasSiteId(),"hasSitePassword" to secrets.hasSitePassword(),"model" to model,"days" to days,"wait" to wait,"local" to local,"notifications" to notifications,"ai" to ai,"consent" to consent,"kakao" to kakao,"sms" to sms)
     fun save(j:JSONObject) {
         val e=p.edit()
         if(j.has("key")) secrets.stageApiKey(e,j.optString("key"))
@@ -99,7 +100,7 @@ class Config(c:Context) {
         if(j.has("model")) e.putString("model",j.getString("model").trim().ifEmpty { "gpt-4.1-mini" })
         if(j.has("days")) e.putInt("days",j.getInt("days").coerceIn(1,365))
         if(j.has("wait")) e.putInt("wait",j.getInt("wait").coerceIn(10,600))
-        for(k in listOf("local","ai","consent","kakao","sms")) if(j.has(k)) e.putBoolean(k,j.getBoolean(k))
+        for(k in listOf("notifications","ai","consent","kakao","sms")) if(j.has(k)) e.putBoolean(k,j.getBoolean(k))
         check(e.commit())
     }
 }
@@ -128,10 +129,24 @@ class Store private constructor(c:Context):SQLiteOpenHelper(c,"flower.db",null,2
         }
     }
     fun ingest(id:String,group:String,source:String,sender:String,body:String,ts:Long,manual:Boolean=false):Boolean {
-        if(body.isBlank()) return false
+        if(body.isBlank() || (!manual && !FlowerFilter.matches(body))) return false
         val now=System.currentTimeMillis()
         val v=ContentValues().apply { put("id",id);put("grp",group);put("source",source);put("sender",Vault.seal(sender));put("body",Vault.seal(body));put("ts",ts);put("received",if(manual) now-601000 else now) }
-        return writableDatabase.insertWithOnConflict("messages",null,v,SQLiteDatabase.CONFLICT_IGNORE)!=-1L
+        val db=writableDatabase
+        if(!manual) return db.insertWithOnConflict("messages",null,v,SQLiteDatabase.CONFLICT_IGNORE)!=-1L
+        db.beginTransaction()
+        try {
+            val inserted=db.insertWithOnConflict("messages",null,v,SQLiteDatabase.CONFLICT_IGNORE)!=-1L
+            if(inserted) {
+                val original=obj("id" to id,"group" to group,"source" to source,"sender" to sender,"text" to body,"time" to ts,"state" to "PENDING")
+                val data=obj("action" to "UNCERTAIN","source" to source,"sender" to sender,"message_ids" to JSONArray(listOf(id)),"originals" to JSONArray(listOf(original)),"reason" to "수동 입력 · AI 분석 대기")
+                val o=ContentValues().apply { put("id",manualId(id));put("grp",group);put("data",Vault.seal(data.toString()));put("status","MANUAL_PENDING");put("created",now);put("updated",now) }
+                db.insertOrThrow("orders",null,o)
+                db.execSQL("UPDATE messages SET pinned=1 WHERE id=?",arrayOf<Any?>(id))
+            }
+            db.setTransactionSuccessful()
+            return inserted
+        } finally { db.endTransaction() }
     }
     fun messages(where:String="1",args:Array<String> = emptyArray(),limit:Int=100,oldest:Boolean=false):JSONArray {
         val a=JSONArray()
@@ -155,12 +170,20 @@ class Store private constructor(c:Context):SQLiteOpenHelper(c,"flower.db",null,2
             while(c.moveToNext()) { val j=JSONObject(Vault.open(c.getString(2)));j.put("id",c.getString(0));j.put("group",c.getString(1));j.put("status",c.getString(3));j.put("created",c.getLong(4));j.put("updated",c.getLong(5));a.put(j) }
         };return a
     }
-    fun ready(wait:Int):List<String> {
+    private fun manualId(id:String)=digest("manual-placeholder|"+id)
+    fun ready(wait:Int,manualOnly:Boolean=false):List<String> {
         val now=System.currentTimeMillis();val a=mutableListOf<String>()
-        readableDatabase.rawQuery("SELECT grp FROM messages WHERE state IN ('PENDING','FAILED') AND retry_at<=? GROUP BY grp HAVING MAX(received)<=? OR MIN(received)<=? ORDER BY MIN(received) LIMIT 12",arrayOf(now.toString(),(now-wait*1000L).toString(),(now-600000L).toString())).use { c->while(c.moveToNext()) a.add(c.getString(0)) }
+        readableDatabase.rawQuery("SELECT grp FROM messages WHERE state IN ('PENDING','FAILED') AND retry_at<=?"+(if(manualOnly) " AND source='MANUAL'" else "")+" GROUP BY grp HAVING MAX(received)<=? OR MIN(received)<=? ORDER BY MIN(received) LIMIT 12",arrayOf(now.toString(),(now-wait*1000L).toString(),(now-600000L).toString())).use { c->while(c.moveToNext()) a.add(c.getString(0)) }
         return a
     }
-    fun pending(group:String,limit:Int=50)=messages("grp=? AND state IN ('PENDING','FAILED') AND retry_at<=?",arrayOf(group,System.currentTimeMillis().toString()),limit,true)
+    fun pending(group:String,limit:Int=50,manualOnly:Boolean=false)=messages("grp=? AND state IN ('PENDING','FAILED') AND retry_at<=?"+(if(manualOnly) " AND source='MANUAL'" else ""),arrayOf(group,System.currentTimeMillis().toString()),limit,true)
+    fun filterLegacy(ids:List<String>) {
+        val db=writableDatabase;db.beginTransaction()
+        try {
+            ids.forEach { db.execSQL("UPDATE messages SET state='FILTERED',error=NULL WHERE id=? AND source!='MANUAL' AND state IN ('PENDING','FAILED')",arrayOf<Any?>(it)) }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
     fun fail(ids:List<String>,why:String,permanent:Boolean=false) {
         val db=writableDatabase;db.beginTransaction()
         try {
@@ -168,7 +191,12 @@ class Store private constructor(c:Context):SQLiteOpenHelper(c,"flower.db",null,2
                 var attempts=0
                 db.rawQuery("SELECT attempts FROM messages WHERE id=?",arrayOf(id)).use { if(it.moveToFirst()) attempts=it.getInt(0)+1 }
                 val retry=if(permanent || attempts>=5) Long.MAX_VALUE else System.currentTimeMillis()+60000L*(1L shl (attempts-1).coerceIn(0,4))
-                db.execSQL("UPDATE messages SET state='FAILED',error=?,attempts=?,retry_at=? WHERE id=?",arrayOf<Any?>(why,attempts,retry,id))
+                db.execSQL("UPDATE messages SET state='FAILED',error=?,attempts=?,retry_at=? WHERE id=? AND state IN ('PENDING','FAILED')",arrayOf<Any?>(why,attempts,retry,id))
+                val placeholder=order(manualId(id))
+                if(placeholder!=null && placeholder.optString("status")=="MANUAL_PENDING") {
+                    placeholder.put("reason","AI 분석 실패 · "+why+" · 재분석 가능")
+                    db.execSQL("UPDATE orders SET data=?,updated=? WHERE id=?",arrayOf<Any?>(Vault.seal(placeholder.toString()),System.currentTimeMillis(),manualId(id)))
+                }
             }
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
@@ -189,10 +217,10 @@ class Store private constructor(c:Context):SQLiteOpenHelper(c,"flower.db",null,2
             days.put(obj("label" to (day.monthValue.toString()+"/"+day.dayOfMonth),"received" to number("SELECT COUNT(*) FROM messages WHERE ts>=? AND ts<?",arrayOf(boundary(day),boundary(day.plusDays(1))))))
         }
         return obj(
-            "todayReceived" to todayMessages(),"todayDone" to todayMessages("state IN ('ORDER','NOT_ORDER')"),
+            "todayReceived" to todayMessages(),"todayDone" to todayMessages("state IN ('ORDER','NOT_ORDER','FILTERED','DISCARDED')"),
             "todayKakao" to todayMessages("source='KAKAO'"),"todaySms" to todayMessages("source='SMS'"),"todayManual" to todayMessages("source='MANUAL'"),
-            "todayOrders" to number("SELECT COUNT(*) FROM orders WHERE created>=? AND created<? AND status IN ('WAITING','REVIEW','PAID','CANCELLED')",arrayOf(lo,hi)),
-            "waiting" to orderStatus("WAITING"),"review" to orderStatus("REVIEW"),"changeReview" to orderStatus("CHANGE_REVIEW"),
+            "todayOrders" to number("SELECT COUNT(*) FROM orders WHERE created>=? AND created<? AND status IN ('WAITING','REVIEW','PAID','CANCELLED','MANUAL_PENDING')",arrayOf(lo,hi)),
+            "manualPending" to orderStatus("MANUAL_PENDING"),"waiting" to orderStatus("WAITING"),"review" to orderStatus("REVIEW"),"changeReview" to orderStatus("CHANGE_REVIEW"),
             "pending" to number("SELECT COUNT(*) FROM messages WHERE state='PENDING'"),"failed" to number("SELECT COUNT(*) FROM messages WHERE state='FAILED'"),
             "lastReceived" to number("SELECT COALESCE(MAX(ts),0) FROM messages"),
             "input" to number("SELECT input FROM usage WHERE day=?",arrayOf(today.toString())),
@@ -267,9 +295,15 @@ class Store private constructor(c:Context):SQLiteOpenHelper(c,"flower.db",null,2
             db.setTransactionSuccessful()
         } finally {db.endTransaction()}
     }
-    fun commit(group:String,pending:List<JSONObject>,items:JSONArray,context:List<JSONObject> = emptyList()) {
+    fun commit(group:String,pending:List<JSONObject>,items:JSONArray,context:List<JSONObject> = emptyList()):Int {
         val db=writableDatabase;db.beginTransaction()
+        var inserted=0
         try {
+            // A deletion during an in-flight API call must never recreate an order.
+            val stillPending=pending.all { m ->
+                db.rawQuery("SELECT state FROM messages WHERE id=?",arrayOf(m.getString("id"))).use { c -> c.moveToFirst() && c.getString(0) in listOf("PENDING","FAILED") }
+            }
+            if(!stillPending) return 0
             val byId=pending.associateBy { it.getString("id") }
             val valid=byId.keys
             val contextById=context.associateBy { it.getString("id") }
@@ -277,34 +311,39 @@ class Store private constructor(c:Context):SQLiteOpenHelper(c,"flower.db",null,2
             val orderIds=mutableSetOf<String>()
             val seen=mutableSetOf<String>()
             for(item in items.objects()) {
-                val action=item.getString("action")
-                require(action in listOf("ORDER","CHANGE","CANCEL","UNCERTAIN","NOT_ORDER"))
+                val rawAction=item.getString("action")
+                require(rawAction in listOf("ORDER","CHANGE","CANCEL","UNCERTAIN","NOT_ORDER"))
                 val ids=item.getJSONArray("message_ids").let { a->(0 until a.length()).map { a.getString(it) } }
                 require(ids.isNotEmpty() && ids.all { it in valid })
                 seen.addAll(ids)
-                if(action=="NOT_ORDER") { nonOrders.addAll(ids);continue }
-                orderIds.addAll(ids)
+                if(rawAction=="NOT_ORDER") nonOrders.addAll(ids) else orderIds.addAll(ids)
+                val manual=ids.any { byId.getValue(it).getString("source")=="MANUAL" }
+                val action=if(manual && rawAction in listOf("NOT_ORDER","CHANGE","CANCEL")) "UNCERTAIN" else rawAction
+                if(action=="NOT_ORDER") continue
                 val references=item.optJSONArray("context_message_ids") ?: JSONArray()
                 val contextIds=(0 until references.length()).map { references.getString(it) }.distinct()
                 require(contextIds.all { it in contextById }) { "Invalid context message ID" }
                 val originals=(ids.distinct().map { byId.getValue(it) }+contextIds.map { contextById.getValue(it) }).sortedBy { it.getLong("time") }
                 val fields=item.optJSONObject("fields") ?: JSONObject()
-                val data=obj("action" to action,"target" to item.optString("target",""),"sender" to pending.first().getString("sender"),"source" to pending.first().getString("source"),"message_ids" to JSONArray(ids),"reason" to item.optString("reason"),"originals" to JSONArray(originals))
+                val data=obj("action" to action,"target" to item.optString("target",""),"sender" to byId.getValue(ids.first()).getString("sender"),"source" to byId.getValue(ids.first()).getString("source"),"message_ids" to JSONArray(ids),"reason" to (if(manual && rawAction!="ORDER") "수동 입력 · 확인 필요 · "+item.optString("reason") else item.optString("reason")),"originals" to JSONArray(originals))
                 for(k in listOf("orderer","product","price","date","time","place","ribbon","notes")) data.put(k,fields.opt(k) ?: JSONObject.NULL)
                 normalizeFields(data)
                 val complete=complete(data)
                 val status=if(action=="ORDER" && complete) "WAITING" else if(action=="CHANGE" || action=="CANCEL") "CHANGE_REVIEW" else "REVIEW"
                 val id=digest(group+"|"+action+"|"+ids.sorted().joinToString(",")+"|"+fields.toString())
                 val v=ContentValues().apply { put("id",id);put("grp",group);put("data",Vault.seal(data.toString()));put("status",status);put("created",System.currentTimeMillis());put("updated",System.currentTimeMillis()) }
-                db.insertWithOnConflict("orders",null,v,SQLiteDatabase.CONFLICT_IGNORE)
+                if(db.insertWithOnConflict("orders",null,v,SQLiteDatabase.CONFLICT_IGNORE)!=-1L) inserted++
                 (ids+contextIds).distinct().forEach { db.execSQL("UPDATE messages SET pinned=1 WHERE id=?",arrayOf<Any?>(it)) }
             }
             require(seen==valid && nonOrders.intersect(orderIds).isEmpty()) { "Incomplete or contradictory message IDs" }
             valid.forEach { id-> val related=items.objects().filter { x-> val a=x.getJSONArray("message_ids"); (0 until a.length()).any { a.getString(it)==id } }
-                val status=if(related.any { it.getString("action")!="NOT_ORDER" }) "ORDER" else "NOT_ORDER"
+                val manual=byId.getValue(id).getString("source")=="MANUAL"
+                val status=if(manual || related.any { it.getString("action")!="NOT_ORDER" }) "ORDER" else "NOT_ORDER"
+                if(manual) db.delete("orders","id=? AND status='MANUAL_PENDING'",arrayOf(manualId(id)))
                 db.execSQL("UPDATE messages SET state=?,error=NULL,attempts=0,retry_at=0 WHERE id=?",arrayOf<Any?>(status,id))
             }
             db.setTransactionSuccessful()
+            return inserted
         } finally { db.endTransaction() }
     }
     private fun normalizeFields(o:JSONObject) {
@@ -357,7 +396,18 @@ class Store private constructor(c:Context):SQLiteOpenHelper(c,"flower.db",null,2
             db.setTransactionSuccessful()
         } finally {db.endTransaction()}
     }
-    fun purge(days:Int) { writableDatabase.delete("messages","pinned=0 AND state='NOT_ORDER' AND ts<?",arrayOf((System.currentTimeMillis()-days*86400000L).toString())) }
+    fun deleteOrder(id:String) {
+        val db=writableDatabase;db.beginTransaction()
+        try {
+            val o=order(id) ?: error("Order not found")
+            val ids=o.optJSONArray("message_ids") ?: JSONArray()
+            // Keep source IDs to deduplicate repeated Android notifications. Do not reanalyse deleted items.
+            for(i in 0 until ids.length()) db.execSQL("UPDATE messages SET state='DISCARDED',error=NULL WHERE id=?",arrayOf<Any?>(ids.getString(i)))
+            check(db.delete("orders","id=?",arrayOf(id))==1)
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+    fun purge(days:Int) { writableDatabase.delete("messages","pinned=0 AND state IN ('NOT_ORDER','FILTERED','DISCARDED') AND ts<?",arrayOf((System.currentTimeMillis()-days*86400000L).toString())) }
     fun usage(input:Int,output:Int) {
         val day=java.time.LocalDate.now(java.time.ZoneId.of("Asia/Seoul")).toString()
         val db=writableDatabase;db.beginTransaction()

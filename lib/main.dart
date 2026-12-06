@@ -26,7 +26,7 @@ String stamp(dynamic ms) {
 String source(String s)=> switch(s) {'KAKAO'=>'카카오톡','SMS'=>'문자','MANUAL'=>'수동',_=>s};
 String status(String s)=>switch(s) {
   'WAITING'=>'주문대기','REVIEW'=>'확인필요','CHANGE_REVIEW'=>'변경·취소 확인',
-  'PAID'=>'매출확정','CANCELLED'=>'취소','APPLIED'=>'변경 반영','REJECTED'=>'반려',
+  'MANUAL_PENDING'=>'수동 분석대기','PAID'=>'매출확정','CANCELLED'=>'취소','APPLIED'=>'변경 반영','REJECTED'=>'반려',
   'PENDING'=>'분석대기','FAILED'=>'분석실패','ORDER'=>'주문 관련','NOT_ORDER'=>'일반 메시지',_=>s};
 String money(dynamic x) {
   if(x==null || x.toString().isEmpty) return '미확인';
@@ -137,14 +137,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         TextField(controller:sender,decoration:const InputDecoration(labelText:'발신자 (선택)')),
         const SizedBox(height:12),
         TextField(controller:body,minLines:5,maxLines:12,decoration:const InputDecoration(labelText:'원본 메시지',hintText:'주문 내용을 붙여넣으세요.')),
-        const SizedBox(height:12),const Text('자동 분석을 켜면 주문정보를 추출합니다. API가 꺼져 있으면 분석대기로 저장됩니다.'),
+        const SizedBox(height:12),const Text('수동 입력은 키워드 필터와 자동 분석 설정에 관계없이 분석합니다. API 키 및 외부 전송 동의가 필요하며, 없으면 주문현황에 분석대기로 남습니다.'),
       ]))),
       actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('취소')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('저장 및 분석'))],
     ));
     final text=body.text.trim(),who=sender.text.trim();sender.dispose();body.dispose();
     if(accepted==true && text.isNotEmpty){
       if(await act('manual',{'sender':who,'text':text})){
-        toast('메시지를 저장했습니다. 분석 결과는 주문현황에 표시됩니다.');
+        toast('수동 주문을 추가했습니다. AI 분석 후 정보가 자동 반영됩니다.');
       }
     }
   }
@@ -277,6 +277,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       const SizedBox(height:22),Text('처리할 주문',style:Theme.of(context).textTheme.titleLarge),
       Row(children:[Expanded(child:metric('주문대기',stat('waiting'),Icons.inventory_2_outlined,onTap:()=>openOrders('주문대기'))),const SizedBox(width:10),Expanded(child:metric('확인필요',stat('review'),Icons.fact_check_outlined,onTap:()=>openOrders('확인필요')))]),
       Card(child:ListTile(leading:Icon(Icons.change_circle_outlined,color:c.primary),title:const Text('변경·취소 확인'),trailing:Text('${count(stat('changeReview'))}건',style:const TextStyle(fontSize:21,fontWeight:FontWeight.w700)),onTap:()=>openOrders('변경·취소 확인'))),
+      if(stat('manualPending')>0)Card(child:ListTile(leading:Icon(Icons.pending_actions,color:c.primary),title:const Text('수동 분석대기'),trailing:Text('${stat('manualPending')}건'),onTap:()=>openOrders('수동 분석대기'))),
       const SizedBox(height:22),Text('오늘의 메시지 처리',style:Theme.of(context).textTheme.titleLarge),
       Card(child:Padding(padding:const EdgeInsets.all(17),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
         Row(children:[const Text('처리율'),const Spacer(),Text('${(progress*100).round()}%',style:const TextStyle(fontSize:24,fontWeight:FontWeight.bold))]),
@@ -307,7 +308,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         ListTile(leading:const Icon(Icons.schedule_outlined),title:const Text('최근 메시지 수집'),subtitle:Text(stamp(dashboard['lastReceived']))),
         ListTile(leading:const Icon(Icons.data_usage),title:const Text('오늘 API 사용량'),subtitle:Text('입력 ${count(stat('input'))} · 출력 ${count(stat('output'))} 토큰'),trailing:Text('${count(stat('calls'))}회')),
       ])),
-      const SizedBox(height:8),Text('알림으로 실제 수집된 메시지만 집계합니다.',style:TextStyle(fontSize:13,color:c.onSurfaceVariant),textAlign:TextAlign.center),
+      const SizedBox(height:8),Text('키워드 필터를 통과해 저장된 알림 및 수동 메시지만 집계합니다.',style:TextStyle(fontSize:13,color:c.onSurfaceVariant),textAlign:TextAlign.center),
     ]));
   }
   Future<void> showOriginals(Json o) async {
@@ -330,7 +331,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       Padding(padding:const EdgeInsets.fromLTRB(16,12,16,0),child:Row(children:[
         for(final s in ['주문대기','확인필요','변경·취소 확인']) Expanded(child:Card(child:Padding(padding:const EdgeInsets.symmetric(vertical:12,horizontal:4),child:Column(children:[Text('${stat(s=='주문대기'?'waiting':s=='확인필요'?'review':'changeReview')}',style:Theme.of(context).textTheme.titleLarge),Text(s,style:const TextStyle(fontSize:12))])))),
       ])),
-      Padding(padding:const EdgeInsets.symmetric(horizontal:16),child:chips(['전체','주문대기','확인필요','매출확정','변경·취소 확인','취소','변경 반영','반려'],orderFilter,(s)=>setState(()=>orderFilter=s))),
+      Padding(padding:const EdgeInsets.symmetric(horizontal:16),child:chips(['전체','주문대기','확인필요','수동 분석대기','매출확정','변경·취소 확인','취소','변경 반영','반려'],orderFilter,(s)=>setState(()=>orderFilter=s))),
       Padding(padding:const EdgeInsets.fromLTRB(16,4,16,8),child:SizedBox(width:double.infinity,child:FilledButton.icon(onPressed:()=>manual(),icon:const Icon(Icons.add),label:const Text('메시지 수동 추가')))),
       Expanded(child:list.isEmpty?empty('등록된 주문이 없습니다.\n메시지 분석이 끝나면 자동으로 추가됩니다.'):RefreshIndicator(onRefresh:refresh,child:ListView.builder(padding:const EdgeInsets.all(12),itemCount:list.length+1,itemBuilder:(ctx,i){
         if(i==list.length)return orders.length>=orderLimit?TextButton(onPressed:(){orderLimit+=500;refresh();},child:const Text('더 보기')):const SizedBox(height:12);
@@ -342,7 +343,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           const Divider(height:24),
           for(final k in ['orderer','date','time','place','ribbon','notes'])Padding(padding:const EdgeInsets.only(bottom:12),child:Row(crossAxisAlignment:CrossAxisAlignment.start,children:[SizedBox(width:112,child:Text(fields[k]!,style:TextStyle(color:Theme.of(context).colorScheme.onSurfaceVariant,fontSize:15))),Expanded(child:Text(value(o,k).isEmpty?'미확인':value(o,k)))])),
           if(value(o,'reason').isNotEmpty)Text(value(o,'reason'),style:const TextStyle(fontSize:14)),
-          TextButton.icon(onPressed:()=>showOriginals(o),icon:const Icon(Icons.chat_outlined),label:const Text('원본 메시지 보기')),
+          Wrap(spacing:8,children:[
+            TextButton.icon(onPressed:()=>showOriginals(o),icon:const Icon(Icons.chat_outlined),label:const Text('원본 메시지 보기')),
+            TextButton.icon(onPressed:()=>confirmDelete('주문 삭제',st=='PAID'?'확정 매출과 주문자 통계에서도 제외됩니다. 실제 환불은 수행하지 않습니다. 삭제한 주문은 복구할 수 없습니다.':'이 주문을 삭제할까요? 주문 통계에서 제외되며 복구할 수 없습니다. 수집된 메시지 기록은 보관 정책에 따라 남을 수 있습니다.','deleteOrder',{'id':o['id']}),icon:const Icon(Icons.delete_outline),label:const Text('삭제'),style:TextButton.styleFrom(foregroundColor:Theme.of(context).colorScheme.error)),
+          ]),
+          if(st=='MANUAL_PENDING')SizedBox(width:double.infinity,child:OutlinedButton.icon(onPressed:()async{if(await act('retry'))toast('재분석을 요청했습니다. API 설정을 확인해주세요.');},icon:const Icon(Icons.refresh),label:const Text('재분석'))),
           if(['WAITING','REVIEW'].contains(st))Row(children:[Expanded(child:OutlinedButton(onPressed:()=>edit(o),child:const Text('수정'))),const SizedBox(width:10),Expanded(flex:2,child:FilledButton(onPressed:st=='WAITING'?()=>toast('주문 홈페이지 연동은 다음 버전에서 제공됩니다.'):null,child:const Text('주문하기')))]),
           if(st=='WAITING')SizedBox(width:double.infinity,child:OutlinedButton.icon(onPressed:()=>confirmPayment(o),icon:const Icon(Icons.payments_outlined),label:const Text('매출 확정'))),
           if(st=='PAID')...[
@@ -444,6 +449,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       SwitchListTile(title:const Text('문자 알림 수집'),value:settings['sms']==true,onChanged:(b)=>act('saveSettings',{'sms':b})),
       if((settings['captureError'] as int? ?? 0)>0)ListTile(title:const Text('최근 수집 오류'),subtitle:Text(stamp(settings['captureError']))),
     ])),
+    const SizedBox(height:12),Text('주문 알림',style:Theme.of(context).textTheme.titleLarge),
+    Card(child:Column(children:[
+      SwitchListTile(title:const Text('신규 주문 등록 알림'),subtitle:const Text('AI 분석 후 주문이 추가되면 알림을 보냅니다.'),value:settings['notifications']==true,onChanged:(b)async{if(await act('saveSettings',{'notifications':b})&&b&&settings['notificationPermission']!=true)await act('notificationPermission');}),
+      ListTile(leading:const Icon(Icons.notifications_outlined),title:const Text('앱 알림 권한'),subtitle:Text(settings['notificationPermission']==true?'허용됨':'허용 필요'),trailing:const Icon(Icons.chevron_right),onTap:()=>act('notificationPermission')),
+    ])),
     const SizedBox(height:12),Text('AI 분석',style:Theme.of(context).textTheme.titleLarge),
     Card(child:Column(children:[
       ListTile(title:const Text('OpenAI API 키 및 모델'),leading:const Icon(Icons.key_outlined),subtitle:Text('${settings['hasKey']==true?'키 등록됨':'키 미등록'} · ${value(settings,'model')}'),trailing:const Icon(Icons.chevron_right),onTap:configureKey),
@@ -451,7 +461,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       if(settings['hasKey']==true)ListTile(title:const Text('API 키 삭제'),onTap:()=>confirmDelete('API 키 삭제','저장된 API 키를 삭제하고 AI 자동 분석을 끕니다. 원본 메시지는 유지합니다.','saveSettings',{'clearKey':true,'ai':false})),
       SwitchListTile(title:const Text('외부 AI 전송 동의'),subtitle:const Text('선택한 메시지 원문과 관련 대화가 OpenAI API로 전송됩니다. 권한이 있는 업무 데이터만 사용하세요.'),value:settings['consent']==true,onChanged:(b)=>act('saveSettings',{'consent':b,if(!b)'ai':false})),
       SwitchListTile(title:const Text('AI 자동 분석'),value:settings['ai']==true,onChanged:(b){if(b&&(settings['consent']!=true||settings['hasKey']!=true)){toast('API 키 등록 및 외부 전송 동의가 필요합니다.');return;}act('saveSettings',{'ai':b});}),
-      SwitchListTile(title:const Text('로컬 필터링'),subtitle:const Text('기본 OFF · 단독 인증번호 형식의 문자만 제외'),value:settings['local']==true,onChanged:(b)=>act('saveSettings',{'local':b})),
+      const ListTile(leading:Icon(Icons.filter_alt_outlined),title:Text('꽃 배달 키워드 필터'),subtitle:Text('항상 적용 · 키워드가 포함된 알림만 저장 및 분석. 수동 입력 제외')),
       ListTile(title:const Text('분할 메시지 분석 대기'),subtitle:Text('${settings['wait']??60}초 (OS 상황에 따라 지연)'),onTap:()=>numberSetting('wait','분석 대기 시간(초)',10,600)),
       ListTile(title:const Text('미처리·실패 메시지 재분석'),trailing:const Icon(Icons.refresh),onTap:()async{if(await act('retry'))toast('분석 작업을 예약했습니다.');}),
     ])),
@@ -471,7 +481,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       if(usage.isEmpty)const ListTile(title:Text('기록된 사용량 없음')),
       for(final u in usage)ListTile(title:Text(value(u,'day')),subtitle:Text('입력 ${u['input']} · 출력 ${u['output']} 토큰'),trailing:Text('${u['calls']}회')),
     ])),
-    const SizedBox(height:16),const Text('FlowerAuto v0.4.2 · 로컬 저장 / 주문 홈페이지 연동 예정',textAlign:TextAlign.center,style:TextStyle(fontSize:14)),
+    const SizedBox(height:16),const Text('FlowerAuto v0.4.3 · 로컬 저장 / 주문 홈페이지 연동 예정',textAlign:TextAlign.center,style:TextStyle(fontSize:14)),
   ]);
   @override Widget build(BuildContext context)=>Scaffold(
     appBar:AppBar(title:Text(['대시보드','주문현황','설정'][tab]),actions:[IconButton(tooltip:'새로고침',onPressed:refresh,icon:const Icon(Icons.refresh))]),
