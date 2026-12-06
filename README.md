@@ -140,3 +140,7 @@ test/widget_test.dart          기본 표시 로직 테스트
 - LocalSecrets.siteCredentials()는 후속 네이티브 사이트 로그인 어댑터가 읽을 전용 함수다. 실제 사이트 주소/로그인 규격이 아직 없어 네트워크 로그인은 미구현이며 임의 URL로 계정을 전송하지 않는다. 다음 단계에서 지정 HTTPS 사이트와 로그인 흐름을 확인해 연동한다.
 - 이전 Android APK 컴파일 실패 원인: Notification.MessagingStyle.extractMessagingStyleFromNotification은 공개 SDK API가 아님. 공개 Message.getMessagesFromBundleArray(EXTRA_MESSAGES)와 EXTRA_IS_GROUP_CONVERSATION으로 교체.
 - 모바일에서 OpenAI 키를 직접 사용할 때 런타임 탈취 위험은 남는다. 운영용으로는 서버리스 프록시 권장. 테스트용 키는 별도 제한된 프로젝트에 발급하고 GitHub/채팅에 입력하지 말 것.
+
+## 15. v0.3.1 빌드 오류 수정
+- Actions #3: Flutter 분석/테스트 성공 후 compileDebugKotlin 실패. Store.kt의 문자열·정수·Long이 혼합된 SQLite execSQL 바인딩 배열에서 Kotlin reified intersection type 추론 오류 5건 발생.
+- 모든 execSQL 바인딩 배열에 명시적 arrayOf<Any?> 타입 지정. rawQuery의 String 배열은 유지. 스키마 및 데이터 변경 없음.

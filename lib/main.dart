@@ -340,7 +340,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       if(usage.isEmpty)const ListTile(title:Text('기록된 사용량 없음')),
       for(final u in usage)ListTile(title:Text(value(u,'day')),subtitle:Text('입력 ${u['input']} · 출력 ${u['output']} 토큰'),trailing:Text('${u['calls']}회')),
     ])),
-    const SizedBox(height:16),const Text('FlowerAuto v0.3.0 · 로컬 저장 / 주문 홈페이지 연동 예정',textAlign:TextAlign.center,style:TextStyle(fontSize:14)),
+    const SizedBox(height:16),const Text('FlowerAuto v0.3.1 · 로컬 저장 / 주문 홈페이지 연동 예정',textAlign:TextAlign.center,style:TextStyle(fontSize:14)),
   ]);
   @override Widget build(BuildContext context)=>Scaffold(
     appBar:AppBar(title:Text(['대시보드','주문현황','설정'][tab]),actions:[IconButton(tooltip:'새로고침',onPressed:refresh,icon:const Icon(Icons.refresh))]),

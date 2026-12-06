@@ -168,7 +168,7 @@ class Store private constructor(c:Context):SQLiteOpenHelper(c,"flower.db",null,2
                 var attempts=0
                 db.rawQuery("SELECT attempts FROM messages WHERE id=?",arrayOf(id)).use { if(it.moveToFirst()) attempts=it.getInt(0)+1 }
                 val retry=if(permanent || attempts>=5) Long.MAX_VALUE else System.currentTimeMillis()+60000L*(1L shl (attempts-1).coerceIn(0,4))
-                db.execSQL("UPDATE messages SET state='FAILED',error=?,attempts=?,retry_at=? WHERE id=?",arrayOf(why,attempts,retry,id))
+                db.execSQL("UPDATE messages SET state='FAILED',error=?,attempts=?,retry_at=? WHERE id=?",arrayOf<Any?>(why,attempts,retry,id))
             }
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
@@ -230,12 +230,12 @@ class Store private constructor(c:Context):SQLiteOpenHelper(c,"flower.db",null,2
                 val id=digest(group+"|"+action+"|"+ids.sorted().joinToString(",")+"|"+fields.toString())
                 val v=ContentValues().apply { put("id",id);put("grp",group);put("data",Vault.seal(data.toString()));put("status",status);put("created",System.currentTimeMillis());put("updated",System.currentTimeMillis()) }
                 db.insertWithOnConflict("orders",null,v,SQLiteDatabase.CONFLICT_IGNORE)
-                (ids+contextIds).distinct().forEach { db.execSQL("UPDATE messages SET pinned=1 WHERE id=?",arrayOf(it)) }
+                (ids+contextIds).distinct().forEach { db.execSQL("UPDATE messages SET pinned=1 WHERE id=?",arrayOf<Any?>(it)) }
             }
             require(seen==valid && nonOrders.intersect(orderIds).isEmpty()) { "Incomplete or contradictory message IDs" }
             valid.forEach { id-> val related=items.objects().filter { x-> val a=x.getJSONArray("message_ids"); (0 until a.length()).any { a.getString(it)==id } }
                 val status=if(related.any { it.getString("action")!="NOT_ORDER" }) "ORDER" else "NOT_ORDER"
-                db.execSQL("UPDATE messages SET state=?,error=NULL,attempts=0,retry_at=0 WHERE id=?",arrayOf(status,id))
+                db.execSQL("UPDATE messages SET state=?,error=NULL,attempts=0,retry_at=0 WHERE id=?",arrayOf<Any?>(status,id))
             }
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
@@ -266,7 +266,7 @@ class Store private constructor(c:Context):SQLiteOpenHelper(c,"flower.db",null,2
         for(k in listOf("product","price","date","time","place","ribbon","notes")) if(fields.has(k)) old.put(k,fields.get(k))
         normalizeFields(old)
         val status=if(complete(old)) "WAITING" else "REVIEW"
-        writableDatabase.execSQL("UPDATE orders SET data=?,status=?,updated=? WHERE id=?",arrayOf(Vault.seal(old.toString()),status,System.currentTimeMillis(),id))
+        writableDatabase.execSQL("UPDATE orders SET data=?,status=?,updated=? WHERE id=?",arrayOf<Any?>(Vault.seal(old.toString()),status,System.currentTimeMillis(),id))
     }
     fun review(id:String,approve:Boolean,target:String) {
         val db=writableDatabase;db.beginTransaction()
@@ -284,9 +284,9 @@ class Store private constructor(c:Context):SQLiteOpenHelper(c,"flower.db",null,2
                 old.put("message_ids",JSONArray(originals.map { it.getString("id") }))
                 normalizeFields(old)
                 val complete=complete(old)
-                db.execSQL("UPDATE orders SET data=?,status=?,updated=? WHERE id=?",arrayOf(Vault.seal(old.toString()),if(cancel) "CANCELLED" else if(complete) "WAITING" else "REVIEW",now,target))
+                db.execSQL("UPDATE orders SET data=?,status=?,updated=? WHERE id=?",arrayOf<Any?>(Vault.seal(old.toString()),if(cancel) "CANCELLED" else if(complete) "WAITING" else "REVIEW",now,target))
             }
-            db.execSQL("UPDATE orders SET status=?,updated=? WHERE id=?",arrayOf(if(approve) "APPLIED" else "REJECTED",now,id))
+            db.execSQL("UPDATE orders SET status=?,updated=? WHERE id=?",arrayOf<Any?>(if(approve) "APPLIED" else "REJECTED",now,id))
             db.setTransactionSuccessful()
         } finally {db.endTransaction()}
     }
@@ -294,7 +294,7 @@ class Store private constructor(c:Context):SQLiteOpenHelper(c,"flower.db",null,2
     fun usage(input:Int,output:Int) {
         val day=java.time.LocalDate.now(java.time.ZoneId.of("Asia/Seoul")).toString()
         val db=writableDatabase;db.beginTransaction()
-        try {db.execSQL("INSERT OR IGNORE INTO usage VALUES(?,0,0,0)",arrayOf(day));db.execSQL("UPDATE usage SET input=input+?,output=output+?,calls=calls+1 WHERE day=?",arrayOf(input,output,day));db.setTransactionSuccessful()} finally {db.endTransaction()}
+        try {db.execSQL("INSERT OR IGNORE INTO usage VALUES(?,0,0,0)",arrayOf<Any?>(day));db.execSQL("UPDATE usage SET input=input+?,output=output+?,calls=calls+1 WHERE day=?",arrayOf<Any?>(input,output,day));db.setTransactionSuccessful()} finally {db.endTransaction()}
     }
     fun usageList():JSONArray {
         val a=JSONArray();readableDatabase.rawQuery("SELECT * FROM usage ORDER BY day DESC LIMIT 31",null).use { c->while(c.moveToNext()) a.put(obj("day" to c.getString(0),"input" to c.getLong(1),"output" to c.getLong(2),"calls" to c.getLong(3))) };return a
